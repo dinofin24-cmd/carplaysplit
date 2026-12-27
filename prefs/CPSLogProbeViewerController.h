@@ -1,6 +1,6 @@
 #pragma once
 
-#import <Preferences/PSViewController.h>
+#import <UIKit/UIKit.h>
 
-@interface CPSLogProbeViewerController : PSViewController
+@interface CPSLogProbeViewerController : UIViewController
 @end

@@ -49,6 +49,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 @end
 
+@interface CPSDebugRootVC : UIViewController
+@end
+
+@implementation CPSDebugRootVC
+- (BOOL)_canShowWhileLocked { return YES; }
+@end
+
 @interface CPSDebugWindow : UIWindow
 @property (nonatomic, copy) BOOL (^shouldInterceptPoint)(CGPoint pt);
 @end
@@ -58,7 +65,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.shouldInterceptPoint && !self.shouldInterceptPoint(point)) return nil;
     UIView *hit = [super hitTest:point withEvent:event];
-    return (hit == self) ? nil : hit;
+    if (hit == self || hit == self.rootViewController.view) return nil;
+    return hit;
 }
 @end
 
@@ -110,17 +118,34 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)createNativeWindowWithDisplayConfig:(id)displayConfiguration {
     if (self.isDebugMainScreen) {
         CGRect f = [CPSDisplayHelper debugSimulatedCarPlayFrameOnMainScreen];
-        CPSDebugWindow *win = [[CPSDebugWindow alloc] initWithFrame:f];
+        UIWindowScene *mainWS = nil;
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]] && ((UIWindowScene *)sc).screen == [UIScreen mainScreen]) {
+                mainWS = (UIWindowScene *)sc;
+                break;
+            }
+        }
+        CPSDebugWindow *win = mainWS
+            ? [[CPSDebugWindow alloc] initWithWindowScene:mainWS]
+            : [[CPSDebugWindow alloc] initWithFrame:f];
+        win.frame = f;
         win.windowLevel = UIWindowLevelStatusBar + 120.0;
         win.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.25];
         win.layer.cornerRadius = 14.0;
         win.layer.borderWidth = 1.5;
         win.layer.borderColor = [UIColor systemCyanColor].CGColor;
         win.clipsToBounds = YES;
+
+        CPSDebugRootVC *rvc = [[CPSDebugRootVC alloc] init];
+        rvc.view.backgroundColor = [UIColor clearColor];
+        rvc.view.frame = win.bounds;
+        win.rootViewController = rvc;
+
         __weak typeof(self) weakSelf = self;
         win.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
         self.nativeWindow = win;
-        CPSLog(@"WINDOW", @"Created DEBUG Desk Simulator window %@", NSStringFromCGRect(f));
+        CPSLog(@"WINDOW", @"Created DEBUG Desk Simulator window %@ (windowScene=%@)",
+               NSStringFromCGRect(f), mainWS ? @"YES" : @"NO");
         return;
     }
 
@@ -154,11 +179,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)setupSubViews {
     __weak typeof(self) weakSelf = self;
 
-    _canvasView = [[CPSPassthroughCanvas alloc] initWithFrame:self.nativeWindow.bounds];
+    UIView *hostView = (self.isDebugMainScreen && self.nativeWindow.rootViewController)
+        ? self.nativeWindow.rootViewController.view : self.nativeWindow;
+    _canvasView = [[CPSPassthroughCanvas alloc] initWithFrame:hostView.bounds];
     _canvasView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _canvasView.backgroundColor = [UIColor clearColor];
     _canvasView.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
-    [self.nativeWindow addSubview:_canvasView];
+    [hostView addSubview:_canvasView];
 
     _leftPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideLeft];
     _rightPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideRight];

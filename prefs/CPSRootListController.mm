@@ -22,9 +22,31 @@ extern char **environ;
     [self setupHeaderCard];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [[CPSPreferences sharedInstance] reload];
+    [self setupHeaderCard];
+}
+
+- (UITableView *)cps_resolvedTableView {
+    if ([self respondsToSelector:@selector(table)]) {
+        id tv = ((id (*)(id, SEL))objc_msgSend)(self, @selector(table));
+        if ([tv isKindOfClass:[UITableView class]]) return (UITableView *)tv;
+    }
+    @try {
+        id tv = [self valueForKey:@"_table"];
+        if ([tv isKindOfClass:[UITableView class]]) return (UITableView *)tv;
+    } @catch (__unused NSException *e) {}
+    if ([self.view isKindOfClass:[UITableView class]]) return (UITableView *)self.view;
+    for (UIView *sub in self.view.subviews) {
+        if ([sub isKindOfClass:[UITableView class]]) return (UITableView *)sub;
+    }
+    return nil;
+}
+
 - (void)setupHeaderCard {
-    UITableView *tv = [self valueForKey:@"_table"];
-    if (![tv isKindOfClass:[UITableView class]]) return;
+    UITableView *tv = [self cps_resolvedTableView];
+    if (!tv) return;
 
     CGFloat w = tv.bounds.size.width > 100.0 ? tv.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 108.0)];
@@ -38,7 +60,8 @@ extern char **environ;
     card.layer.borderColor = [UIColor colorWithRed:0.14 green:0.78 blue:0.56 alpha:0.38].CGColor;
 
     NSBundle *b = [NSBundle bundleForClass:[self class]];
-    UIImage *icon = [UIImage imageNamed:@"HeaderIcon@3x.png" inBundle:b compatibleWithTraitCollection:nil]
+    UIImage *icon = [UIImage imageNamed:@"HeaderIcon" inBundle:b compatibleWithTraitCollection:nil]
+                 ?: [UIImage imageNamed:@"HeaderIcon@3x.png" inBundle:b compatibleWithTraitCollection:nil]
                  ?: [UIImage imageNamed:@"icon@3x.png" inBundle:b compatibleWithTraitCollection:nil];
     UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(14.0, 14.0, 60.0, 60.0)];
     iv.image = icon;
@@ -100,6 +123,16 @@ extern char **environ;
     notify_post(kCPSDarwinRuntimeProbe);
     [self showToastTitle:@"Đang quét Runtime iOS 26"
                  message:@"Đã gửi lệnh quét SpringBoard & CarPlayApp. Chờ 2 giây rồi mở mục 'Xem & Sao chép Báo cáo' để Copy gửi lại."];
+}
+
+- (void)openLogProbeViewer {
+    CPSLogProbeViewerController *vc = [[CPSLogProbeViewerController alloc] init];
+    if (self.navigationController) {
+        [self.navigationController pushViewController:vc animated:YES];
+    } else {
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        [self presentViewController:nav animated:YES completion:nil];
+    }
 }
 
 - (void)respringDevice {

@@ -18,57 +18,39 @@ concurrency:
 
 jobs:
   build:
-    name: Build CarPlaySplit v0.2.0 & CarPlayProbe (.deb rootless)
-    runs-on: ubuntu-24.04
+    name: Build CarPlaySplit v0.2.1 & CarPlayProbe (macOS Xcode Native arm64e ABI)
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Theos Linux toolchain, SDK 16.5 & allemande (arm64e new ABI)
+      - name: Install fast ldid & dpkg-deb (Zero Homebrew)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          ARCH_NAME="$(uname -m)"
+          if [ "$ARCH_NAME" = "arm64" ]; then
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64"
+          else
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/bin/ldid" "$LDID_URL"
+          cp scripts/dpkg_deb_fast.py "$RUNNER_TEMP/bin/dpkg-deb"
+          chmod +x "$RUNNER_TEMP/bin/ldid" "$RUNNER_TEMP/bin/dpkg-deb"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/ldid" || true
+
+      - name: Setup Theos & iPhoneOS 16.5 SDK (Native Apple Xcode Clang + ld64)
         run: |
           set -euo pipefail
           THEOS_DIR="${RUNNER_TEMP}/theos"
           echo "THEOS=${THEOS_DIR}" >> "$GITHUB_ENV"
-          export THEOS="${THEOS_DIR}"
-
-          sudo apt-get update
-          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libxml2 libtinfo6 xz-utils
-
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS_DIR"
-
-          mkdir -p "$THEOS_DIR/toolchain"
-          curl -fSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" \
-            | tar -xJf - -C "$THEOS_DIR/toolchain/"
-
           mkdir -p "$THEOS_DIR/sdks"
           curl -fSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
             | tar -xJf - -C "$THEOS_DIR/sdks/"
-
-          git clone --depth 1 https://github.com/p0358/allemande.git "${RUNNER_TEMP}/allemande-src"
-          g++ -std=c++20 -O2 -o "${RUNNER_TEMP}/allemande" "${RUNNER_TEMP}/allemande-src/main.cpp"
-
-          python3 - <<'PY'
-          import os
-          rules_path = os.path.join(os.environ["THEOS"], "makefiles/instance/rules.mk")
-          allemande_bin = os.path.join(os.environ["RUNNER_TEMP"], "allemande")
-          with open(rules_path, "r", encoding="utf-8") as f:
-              content = f.read()
-          marker = '-create -output "$$@"$(ECHO_END)'
-          assert marker in content, "Could not find lipo marker in Theos rules.mk"
-          hook = (
-              marker
-              + "\nifeq ($(THEOS_PACKAGE_SCHEME),rootless)\n"
-              + "ifneq ($(filter arm64e,$(TARGET_ARCHS)),)\n"
-              + f"\t{allemande_bin} \"$$@\"\n"
-              + "endif\n"
-              + "endif"
-          )
-          content = content.replace(marker, hook, 1)
-          with open(rules_path, "w", encoding="utf-8") as f:
-              f.write(content)
-          print("Patched Theos rules.mk with allemande arm64e new-ABI hook.")
-          PY
+          ls -la "$THEOS_DIR/sdks/"
 
       - name: Build CarPlayProbe (Standalone Read-Only Inspector)
         working-directory: tools/probe_tweak
@@ -80,6 +62,51 @@ jobs:
         run: |
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
+
+      - name: Verify Native arm64e New ABI (0x80000002) on All Built Binaries
+        run: |
+          python3 - <<'PY'
+          import glob, io, lzma, gzip, struct, tarfile, sys
+
+          debs = sorted(glob.glob("packages/*.deb") + glob.glob("tools/probe_tweak/packages/*.deb"))
+          assert debs, "No .deb packages built!"
+          checked = 0
+          for deb in debs:
+              print("Inspecting:", deb)
+              blob = open(deb, "rb").read()
+              assert blob.startswith(b"!<arch>\n")
+              pos = 8
+              while pos + 60 <= len(blob):
+                  hdr = blob[pos:pos+60]
+                  name = hdr[:16].decode("ascii", "replace").strip().rstrip("/")
+                  size = int(hdr[48:58].decode("ascii").strip())
+                  data = blob[pos+60:pos+60+size]
+                  pos += 60 + size + (size % 2)
+                  if name.startswith("data.tar"):
+                      raw = lzma.decompress(data) if name.endswith(".xz") else (gzip.decompress(data) if name.endswith(".gz") else data)
+                      with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+                          for m in tf.getmembers():
+                              if not m.isfile():
+                                  continue
+                              b = tf.extractfile(m).read()
+                              if len(b) < 32:
+                                  continue
+                              magic, = struct.unpack(">I", b[:4])
+                              if magic != 0xcafebabe:
+                                  continue
+                              nfat, = struct.unpack(">I", b[4:8])
+                              subs = []
+                              for i in range(nfat):
+                                  ct, fsub, off, sz, _ = struct.unpack(">IIIII", b[8+i*20:28+i*20])
+                                  _, _, msub, _, _, _, _, _ = struct.unpack("<IIIIIIII", b[off:off+32])
+                                  subs.append((fsub, msub))
+                              print(f"  Mach-O {m.name}: {[(hex(a), hex(c)) for a, c in subs]}")
+                              assert (0x00000000, 0x00000000) in subs, f"Missing arm64 slice in {m.name}"
+                              assert (0x80000002, 0x80000002) in subs, f"NOT new-ABI arm64e (0x80000002) in {m.name}: {subs}"
+                              checked += 1
+          assert checked >= 5, f"Expected >=5 fat Mach-O binaries, checked {checked}"
+          print(f"SUCCESS: Verified {checked} fat arm64 + arm64e (0x80000002 new ABI) Mach-O binaries!")
+          PY
 
       - name: Collect .deb packages & generate Sileo APT Repository
         run: |

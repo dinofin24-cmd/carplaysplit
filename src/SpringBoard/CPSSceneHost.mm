@@ -27,6 +27,11 @@
                    targetFrame:(CGRect)targetFrame
                    orientation:(UIInterfaceOrientation)orientation {
     if (!s) return;
+    id dispMgr = CPSSafeInvoke(NSClassFromString(@"FBDisplayManager"), @"sharedInstance");
+    id mainDisp = CPSSafeInvoke(dispMgr, @"mainConfiguration");
+    if (mainDisp) {
+        CPSSafeInvokeVoid1(s, @"setDisplayConfiguration:", mainDisp);
+    }
     if (!CGRectIsEmpty(targetFrame)) {
         CPSSafeInvokeVoidRect(s, @"setFrame:", targetFrame);
     }
@@ -209,28 +214,70 @@
     }
 }
 
++ (pid_t)clientPIDForScene:(id)scene {
+    if (!scene) return 0;
+    id proc = CPSSafeInvoke(scene, @"clientProcess");
+    return (pid_t)CPSSafeInvokeInt(proc, @"pid", 0);
+}
+
+- (BOOL)isProcessRunningForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    id pm = CPSSafeInvoke(NSClassFromString(@"FBProcessManager"), @"sharedInstance");
+    NSArray *procs = CPSSafeInvoke1(pm, @"processesForBundleIdentifier:", bundleID);
+    if ([procs respondsToSelector:@selector(count)]) {
+        for (id p in procs) {
+            if (CPSSafeInvokeBool(p, @"isRunning", NO) && CPSSafeInvokeInt(p, @"pid", 0) > 0) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+- (void)triggerOpenApplicationServiceFallback {
+    id openSvc = CPSSafeInvoke(NSClassFromString(@"FBSOpenApplicationService"), @"serviceWithDefaultShellEndpoint");
+    id opts = CPSSafeInvoke1(NSClassFromString(@"FBSOpenApplicationOptions"), @"optionsWithDictionary:", @{@"__ActivateSuspended": @NO});
+    SEL openSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
+    if (openSvc && [openSvc respondsToSelector:openSel]) {
+        CPSLog(@"SCENE", @"Cold-launching %@ via FBSOpenApplicationService fallback", self.bundleIdentifier);
+        void (^cb)(id, NSError *) = ^(__unused id h, NSError *err) {
+            if (err) CPSLog(@"SCENE", @"OpenApp fallback error for %@: %@", self.bundleIdentifier, err);
+        };
+        ((void (*)(id, SEL, id, id, id))objc_msgSend)(openSvc, openSel, self.bundleIdentifier, opts, cb);
+    }
+}
+
 - (void)pollForSceneAttempts:(NSInteger)attemptsLeft
                   generation:(NSUInteger)gen
+           triedOpenFallback:(BOOL)triedOpenFallback
                   completion:(void (^)(id foundScene))completion {
     if (self.loadGeneration != gen) return;
     id sc = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
-    if (sc) {
+    BOOL running = [self isProcessRunningForBundleID:self.bundleIdentifier] || ([CPSSceneHost clientPIDForScene:sc] > 0);
+    if (sc && running) {
         if (completion) completion(sc);
         return;
     }
+    if (attemptsLeft == 16 && !triedOpenFallback) {
+        triedOpenFallback = YES;
+        [self triggerOpenApplicationServiceFallback];
+    }
     if (attemptsLeft <= 0) {
-        if (completion) completion(nil);
+        if (sc) {
+            CPSLog(@"SCENE", @"Scene poll timeout for %@ with partial scene (running=%d)", self.bundleIdentifier, running);
+        }
+        if (completion) completion(sc);
         return;
     }
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf pollForSceneAttempts:(attemptsLeft - 1) generation:gen completion:completion];
+        [weakSelf pollForSceneAttempts:(attemptsLeft - 1) generation:gen triedOpenFallback:triedOpenFallback completion:completion];
     });
 }
 
 - (void)launchAndAcquireSceneGeneration:(NSUInteger)gen completion:(void (^)(id foundScene))completion {
     id existing = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
-    if (existing) {
+    if (existing && ([self isProcessRunningForBundleID:self.bundleIdentifier] || [CPSSceneHost clientPIDForScene:existing] > 0)) {
         if (completion) completion(existing);
         return;
     }
@@ -306,20 +353,13 @@
     }
 
     // Strategy 2 fallback: FBSOpenApplicationService
+    BOOL triedFallback = NO;
     if (!startedTx) {
-        id openSvc = CPSSafeInvoke(NSClassFromString(@"FBSOpenApplicationService"), @"serviceWithDefaultShellEndpoint");
-        id opts = CPSSafeInvoke1(NSClassFromString(@"FBSOpenApplicationOptions"), @"optionsWithDictionary:", @{@"__ActivateSuspended": @NO});
-        SEL openSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
-        if (openSvc && [openSvc respondsToSelector:openSel]) {
-            CPSLog(@"SCENE", @"Cold-launching %@ via FBSOpenApplicationService fallback", self.bundleIdentifier);
-            void (^cb)(id, NSError *) = ^(__unused id h, NSError *err) {
-                if (err) CPSLog(@"SCENE", @"OpenApp fallback error for %@: %@", self.bundleIdentifier, err);
-            };
-            ((void (*)(id, SEL, id, id, id))objc_msgSend)(openSvc, openSel, self.bundleIdentifier, opts, cb);
-        }
+        triedFallback = YES;
+        [self triggerOpenApplicationServiceFallback];
     }
 
-    [self pollForSceneAttempts:24 generation:gen completion:completion];
+    [self pollForSceneAttempts:24 generation:gen triedOpenFallback:triedFallback completion:completion];
 }
 
 #pragma mark - Dual iOS 15–26 Scene Settings Mutator

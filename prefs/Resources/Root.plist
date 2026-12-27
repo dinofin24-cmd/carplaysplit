@@ -217,13 +217,11 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkCell</string>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>Xem &amp; Sao chép Báo cáo iOS 26 / Log</string>
-			<key>detail</key>
-			<string>CPSLogProbeViewerController</string>
-			<key>isController</key>
-			<true/>
+			<key>action</key>
+			<string>openLogProbeViewer</string>
 		</dict>
 		<dict>
 			<key>cell</key>

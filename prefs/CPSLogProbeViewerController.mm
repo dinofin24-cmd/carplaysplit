@@ -39,7 +39,18 @@
     _actionBar.spacing = 8.0;
     [self.view addSubview:_actionBar];
 
+    if (self.navigationController && self.navigationController.viewControllers.firstObject == self) {
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Đóng"
+                                                                                  style:UIBarButtonItemStyleDone
+                                                                                 target:self
+                                                                                 action:@selector(handleModalClose)];
+    }
+
     [self reloadDisplayedText];
+}
+
+- (void)handleModalClose {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (UIButton *)makeActionBtn:(NSString *)title bg:(UIColor *)bg action:(SEL)sel {
