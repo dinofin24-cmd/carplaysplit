@@ -3,9 +3,9 @@
 #import "CPSCommon.h"
 
 typedef NS_ENUM(NSInteger, CPSPickerTarget) {
-    CPSPickerTargetHybridRight = 0, // Hybrid: Native CarPlay Left + Selected App Right (Best for 4GB RAM!)
-    CPSPickerTargetLeft = 1,        // Dual Split Left
-    CPSPickerTargetRight = 2,       // Dual Split Right
+    CPSPickerTargetLeft = 0,        // Dual Split Left
+    CPSPickerTargetRight = 1,       // Dual Split Right
+    CPSPickerTargetHybridRight = 2, // Hybrid: Native CarPlay Left + Selected App Right (Best for 4GB RAM!)
     CPSPickerTargetFull = 3         // Single 1-Screen / Cinema
 };
 
@@ -16,6 +16,7 @@ typedef NS_ENUM(NSInteger, CPSPickerTarget) {
 didSelectBundleID:(NSString *)bundleID
       displayName:(NSString *)displayName
            target:(CPSPickerTarget)target;
+- (void)appPickerDidRequestSwapPanes:(CPSAppPickerView *)picker;
 - (void)appPickerDidRequestExitSplit:(CPSAppPickerView *)picker;
 - (void)appPickerDidRequestKillBackgroundMaps:(CPSAppPickerView *)picker;
 - (void)appPickerDidRequestClose:(CPSAppPickerView *)picker;

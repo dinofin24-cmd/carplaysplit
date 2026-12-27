@@ -99,7 +99,7 @@
 + (CGRect)debugSimulatedCarPlayFrameOnMainScreen {
     CGRect mainBounds = [UIScreen mainScreen].bounds;
     CGFloat w = MIN(mainBounds.size.width - 14.0, 800.0);
-    CGFloat h = MIN(mainBounds.size.height * 0.50, w * 0.62);
+    CGFloat h = MIN(mainBounds.size.height * 0.44, w * 0.72);
     CGFloat x = (mainBounds.size.width - w) / 2.0;
     CGFloat y = 58.0;
     return CGRectMake(x, y, w, h);

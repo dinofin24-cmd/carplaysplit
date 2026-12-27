@@ -95,7 +95,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self = [super init];
     if (self) {
         _isDebugMainScreen = debugOnMainScreen;
-        _layoutMode = CPSLayoutModeOff;
+        _layoutMode = debugOnMainScreen ? CPSLayoutModeDualSplit : CPSLayoutModeOff;
         _splitRatio = 0.50;
         _cinemaZoomMode = CPSCinemaZoomFit100;
 
@@ -274,7 +274,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     UIPanGestureRecognizer *pillPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePillPan:)];
     [_floatingPill addGestureRecognizer:pillPan];
     CGRect b = _canvasView.bounds;
-    _floatingPill.frame = CGRectMake(MAX(8.0, b.size.width - 48.0), 10.0, 38.0, 32.0);
+    _floatingPill.frame = CGRectMake(MAX(8.0, (b.size.width - 38.0) / 2.0), MAX(8.0, b.size.height - 40.0), 38.0, 32.0);
     [_canvasView addSubview:_floatingPill];
 }
 
@@ -388,7 +388,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
 
         // Picker & Keyboard frames
-        self.appPickerView.frame = CGRectInset(usable, 14.0, 12.0);
+        CGFloat pInset = self.isDebugMainScreen ? 6.0 : 14.0;
+        self.appPickerView.frame = CGRectInset(usable, pInset, pInset);
         CGFloat kbH = MIN(usable.size.height * 0.56, 210.0);
         self.keyboardView.frame = CGRectMake(usable.origin.x + 8.0,
                                              CGRectGetMaxY(usable) - kbH - 6.0,
@@ -484,8 +485,18 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.pickerVisible) {
         [self dismissAppPicker];
     } else {
-        CPSPickerTarget defTarget = (self.layoutMode == CPSLayoutModeOff)
-            ? CPSPickerTargetHybridRight : CPSPickerTargetRight;
+        BOOL leftHas = (self.leftPane.bundleIdentifier.length > 0);
+        BOOL rightHas = (self.rightPane.bundleIdentifier.length > 0);
+        CPSPickerTarget defTarget;
+        if (!leftHas && rightHas) {
+            defTarget = CPSPickerTargetLeft;
+        } else if (leftHas && !rightHas) {
+            defTarget = CPSPickerTargetRight;
+        } else if (!leftHas && !rightHas) {
+            defTarget = self.isDebugMainScreen ? CPSPickerTargetLeft : CPSPickerTargetHybridRight;
+        } else {
+            defTarget = CPSPickerTargetLeft;
+        }
         [self presentAppPickerForTarget:defTarget];
     }
 }
@@ -539,6 +550,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self dismissAppPicker];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectBundleID:displayName:target:)]) {
         [self.delegate splitRootWindow:self didSelectBundleID:bid displayName:name target:target];
+    }
+}
+
+- (void)appPickerDidRequestSwapPanes:(CPSAppPickerView *)picker {
+    [self dismissAppPicker];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindowDidRequestSwapPanes:)]) {
+        [self.delegate splitRootWindowDidRequestSwapPanes:self];
     }
 }
 

@@ -419,6 +419,10 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)exitSplitWorkspace {
     if (!self.rootWindow) return;
+    if (self.rootWindow.isDebugMainScreen) {
+        [self setDebugMainScreenOverlay:NO];
+        return;
+    }
     [self.rootWindow hideKeyboard];
     [self.rootWindow.leftPane teardown];
     [self.rootWindow.rightPane teardown];
@@ -436,15 +440,18 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)splitRootWindowDidRequestSwapPanes:(CPSSplitRootWindow *)window {
-    if (window.layoutMode != CPSLayoutModeDualSplit) return;
+    if (window.layoutMode != CPSLayoutModeDualSplit && window.layoutMode != CPSLayoutModeHybridLeftNative) return;
     NSString *lID = [window.leftPane.bundleIdentifier copy];
     NSString *lName = [window.leftPane.displayName copy];
     NSString *rID = [window.rightPane.bundleIdentifier copy];
     NSString *rName = [window.rightPane.displayName copy];
+    if (!lID.length && !rID.length) return;
 
     [window.leftPane teardown];
     [window.rightPane teardown];
 
+    window.layoutMode = CPSLayoutModeDualSplit;
+    [window relayoutAnimated:NO];
     if (rID.length) [window.leftPane loadApplicationWithBundleID:rID displayName:rName];
     if (lID.length) [window.rightPane loadApplicationWithBundleID:lID displayName:lName];
     [self rebuildHostedSetAndSync];
@@ -468,7 +475,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             [window.leftPane teardown];
             window.cinemaFullscreenActive = NO;
             window.layoutMode = CPSLayoutModeHybridLeftNative;
-            [window relayoutAnimated:YES];
+            [window relayoutAnimated:NO];
             [window.rightPane loadApplicationWithBundleID:bundleID displayName:displayName];
             break;
 
@@ -476,22 +483,22 @@ static float (*CPSGetBacklightFn(void))(void) {
             [window.rightPane teardown];
             window.cinemaFullscreenActive = NO;
             window.layoutMode = CPSLayoutModeSingle;
-            [window relayoutAnimated:YES];
+            [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:bundleID displayName:displayName];
             break;
 
         case CPSPickerTargetLeft:
             window.cinemaFullscreenActive = NO;
             window.layoutMode = CPSLayoutModeDualSplit;
-            [window relayoutAnimated:YES];
+            [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:bundleID displayName:displayName];
             break;
 
         case CPSPickerTargetRight:
             window.cinemaFullscreenActive = NO;
-            window.layoutMode = window.leftPane.bundleIdentifier.length
-                ? CPSLayoutModeDualSplit : CPSLayoutModeHybridLeftNative;
-            [window relayoutAnimated:YES];
+            // Choosing "Ô Phải" ALWAYS keeps Dual Split so the Left pane stays visible with its "+ Chọn App Trái" button
+            window.layoutMode = CPSLayoutModeDualSplit;
+            [window relayoutAnimated:NO];
             [window.rightPane loadApplicationWithBundleID:bundleID displayName:displayName];
             break;
     }
@@ -534,7 +541,10 @@ static float (*CPSGetBacklightFn(void))(void) {
     BOOL leftHas = (self.rootWindow.leftPane.bundleIdentifier.length > 0);
     BOOL rightHas = (self.rootWindow.rightPane.bundleIdentifier.length > 0);
 
-    if (!leftHas && !rightHas) {
+    if (self.rootWindow.isDebugMainScreen) {
+        // In Desk Simulator, keep both panes visible so the closed side shows "+ Chọn App" instead of vanishing
+        self.rootWindow.layoutMode = CPSLayoutModeDualSplit;
+    } else if (!leftHas && !rightHas) {
         self.rootWindow.layoutMode = CPSLayoutModeOff;
     } else if (leftHas && !rightHas) {
         self.rootWindow.layoutMode = CPSLayoutModeSingle;

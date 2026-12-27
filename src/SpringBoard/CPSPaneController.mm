@@ -20,6 +20,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIView *contentContainer;
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIButton *pickAppButton;
 @property (nonatomic, strong) UIButton *retryButton;
 @end
 
@@ -87,10 +88,19 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     _statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _statusLabel.textAlignment = NSTextAlignmentCenter;
     _statusLabel.numberOfLines = 2;
-    _statusLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _statusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
     _statusLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
-    _statusLabel.text = @"Chạm ô vuông để chọn ứng dụng";
+    _statusLabel.text = (_side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống";
     [_contentContainer addSubview:_statusLabel];
+
+    _pickAppButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_pickAppButton setTitle:(_side == CPSPaneSideLeft) ? @"+ Chọn App Trái" : @"+ Chọn App Phải" forState:UIControlStateNormal];
+    [_pickAppButton setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    _pickAppButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    _pickAppButton.backgroundColor = [UIColor colorWithRed:0.14 green:0.80 blue:0.56 alpha:0.96];
+    _pickAppButton.layer.cornerRadius = 10.0;
+    [_pickAppButton addTarget:self action:@selector(handleSwitch) forControlEvents:UIControlEventTouchUpInside];
+    [_contentContainer addSubview:_pickAppButton];
 
     _retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_retryButton setTitle:@"Mở lại" forState:UIControlStateNormal];
@@ -118,6 +128,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.displayName = displayName.length ? displayName : bundleID;
     self.titleLabel.text = self.displayName;
     self.statusLabel.hidden = NO;
+    self.pickAppButton.hidden = YES;
     self.retryButton.hidden = YES;
     self.statusLabel.text = [NSString stringWithFormat:@"Đang mở %@...", self.displayName];
 
@@ -147,8 +158,8 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.headerBar.frame = CGRectMake(0, 0, w, headerH);
 
     if (!self.headerHidden && w > 0) {
-        CGFloat btnW = 26.0;
-        CGFloat rightX = w - 4.0;
+        CGFloat btnW = (w < 220.0) ? 23.0 : 26.0;
+        CGFloat rightX = w - 3.0;
 
         self.closeButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
         rightX -= btnW;
@@ -176,16 +187,18 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
         }
 
         self.switchButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-        rightX -= (btnW + 4.0);
+        rightX -= (btnW + 3.0);
 
-        self.titleLabel.frame = CGRectMake(8.0, 0, MAX(0, rightX - 8.0), headerH);
+        self.titleLabel.frame = CGRectMake(7.0, 0, MAX(0, rightX - 7.0), headerH);
     }
 
     self.contentContainer.frame = CGRectMake(0, headerH, w, MAX(0, h - headerH));
-    self.statusLabel.frame = CGRectMake(12.0, MAX(12.0, self.contentContainer.bounds.size.height * 0.35),
-                                        MAX(0, self.contentContainer.bounds.size.width - 24.0), 46.0);
-    self.retryButton.frame = CGRectMake((self.contentContainer.bounds.size.width - 96.0) / 2.0,
-                                        CGRectGetMaxY(self.statusLabel.frame) + 8.0, 96.0, 32.0);
+    CGFloat cw = self.contentContainer.bounds.size.width;
+    CGFloat ch = self.contentContainer.bounds.size.height;
+    self.statusLabel.frame = CGRectMake(10.0, MAX(12.0, ch * 0.30), MAX(0, cw - 20.0), 36.0);
+    CGFloat pickW = MIN(MAX(112.0, cw - 28.0), 156.0);
+    self.pickAppButton.frame = CGRectMake((cw - pickW) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, pickW, 34.0);
+    self.retryButton.frame = CGRectMake((cw - 96.0) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, 96.0, 32.0);
 
     if (self.sceneHost && self.sceneHost.isActive) {
         self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
@@ -250,8 +263,9 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.displayName = nil;
     self.titleLabel.text = (self.side == CPSPaneSideLeft) ? @"Khung Trái" : @"Khung Phải";
     self.statusLabel.hidden = NO;
+    self.pickAppButton.hidden = NO;
     self.retryButton.hidden = YES;
-    self.statusLabel.text = @"Chạm ô vuông để chọn ứng dụng";
+    self.statusLabel.text = (self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống";
 }
 
 #pragma mark - Actions
@@ -290,6 +304,10 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 }
 
 - (void)handleFocus {
+    if (!self.bundleIdentifier.length) {
+        [self handleSwitch];
+        return;
+    }
     [self.sceneHost setSceneFocused:YES];
     if ([self.delegate respondsToSelector:@selector(paneControllerDidReceiveFocus:)]) {
         [self.delegate paneControllerDidReceiveFocus:self];
@@ -300,11 +318,13 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 
 - (void)sceneHostDidBecomeReady:(CPSSceneHost *)host {
     self.statusLabel.hidden = YES;
+    self.pickAppButton.hidden = YES;
     self.retryButton.hidden = YES;
 }
 
 - (void)sceneHostDidInvalidate:(CPSSceneHost *)host {
     self.statusLabel.hidden = NO;
+    self.pickAppButton.hidden = YES;
     self.statusLabel.text = [NSString stringWithFormat:@"%@ đã đóng hoặc chưa sẵn sàng", self.displayName ?: @"Ứng dụng"];
     self.retryButton.hidden = NO;
 }

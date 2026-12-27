@@ -30,7 +30,7 @@ static NSString *CPSBundleIDFromScene(id scene) {
 
 %end
 
-// Keep all CarPlaySplit-hosted apps awake when the iPhone 11 / 11 Pro Max locks (iOS 15–26 variants)
+// Keep all CarPlaySplit-hosted apps awake when the iPhone 11 / 11 Pro Max locks (verified against iOS 26.0.1 probe)
 %hook SBMainDisplaySceneManager
 
 - (BOOL)suspendedUnderLockManager:(id)manager shouldPreventUnderLockForScene:(id)scene {
@@ -43,6 +43,15 @@ static NSString *CPSBundleIDFromScene(id scene) {
 }
 
 - (BOOL)suspendedUnderLockManager:(id)manager shouldPreventSuspendUnderLockForScene:(id)scene {
+    if ([CPSPreferences sharedInstance].enabled &&
+        ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
+         [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)])) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)suspendedUnderLockManager:(id)manager shouldPreventSuspendUnderLockForScene:(id)scene settings:(id)settings {
     if ([CPSPreferences sharedInstance].enabled &&
         ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
          [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)])) {
@@ -66,37 +75,47 @@ static NSString *CPSBundleIDFromScene(id scene) {
     return shouldBg;
 }
 
-%end
-
-%hook SBSceneManagerCoordinator
-
-- (void)sceneManager:(id)manager interceptUpdateForScene:(id)scene withNewSettings:(id)newSettings {
+- (void)interceptUpdateForScene:(id)scene withNewSettings:(id)newSettings {
     %orig;
-    if ([CPSPreferences sharedInstance].enabled && [[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene]) {
+    if ([CPSPreferences sharedInstance].enabled && newSettings &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene]) {
         [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:scene mutableSettings:newSettings];
     }
 }
 
 %end
 
-%hook FBSceneWorkspace
+%hook FBScene
 
-- (void)scene:(id)scene handleUpdateToSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
-    if ([CPSPreferences sharedInstance].enabled && scene && settings &&
-        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene]) {
-        id mut = [settings mutableCopy];
-        if (mut) {
-            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:scene mutableSettings:mut];
-            %orig(scene, [mut copy], context, completion);
-            return;
-        }
+- (void)performUpdate:(id)updater {
+    if ([CPSPreferences sharedInstance].enabled && updater &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
+        void (^origBlock)(id, id) = updater;
+        __weak id weakSelf = self;
+        void (^wrapped)(id, id) = ^(id mutSettings, id transCtx) {
+            origBlock(mutSettings, transCtx);
+            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:weakSelf mutableSettings:mutSettings];
+        };
+        %orig(wrapped);
+        return;
     }
     %orig;
 }
 
-%end
-
-%hook FBScene
+- (void)performUpdate:(id)updater withCompletion:(id)completion {
+    if ([CPSPreferences sharedInstance].enabled && updater &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
+        void (^origBlock)(id, id) = updater;
+        __weak id weakSelf = self;
+        void (^wrapped)(id, id) = ^(id mutSettings, id transCtx) {
+            origBlock(mutSettings, transCtx);
+            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:weakSelf mutableSettings:mutSettings];
+        };
+        %orig(wrapped, completion);
+        return;
+    }
+    %orig;
+}
 
 - (void)updateSettings:(id)settings withTransitionContext:(id)context {
     if ([CPSPreferences sharedInstance].enabled && settings &&
