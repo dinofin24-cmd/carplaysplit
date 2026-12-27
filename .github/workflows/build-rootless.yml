@@ -1,4 +1,4 @@
-name: Build Rootless Tweaks (arm64e)
+name: Build Rootless Tweaks & Publish Sileo Repo
 
 on:
   push:
@@ -7,16 +7,25 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build CarPlaySplit & CarPlayProbe (.deb rootless arm64e)
+    name: Build CarPlaySplit v0.2.0 & CarPlayProbe (.deb rootless)
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Theos Linux toolchain, SDK & allemande (arm64e new ABI)
+      - name: Install Theos Linux toolchain, SDK 16.5 & allemande (arm64e new ABI)
         run: |
           set -euo pipefail
           THEOS_DIR="${RUNNER_TEMP}/theos"
@@ -26,24 +35,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libxml2 libtinfo6 xz-utils
 
-          # 1. Clone Theos
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS_DIR"
 
-          # 2. Download Linux iOS clang/ld64 toolchain
           mkdir -p "$THEOS_DIR/toolchain"
           curl -fSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" \
             | tar -xJf - -C "$THEOS_DIR/toolchain/"
 
-          # 3. Download patched iOS 16.5 SDK
           mkdir -p "$THEOS_DIR/sdks"
           curl -fSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
             | tar -xJf - -C "$THEOS_DIR/sdks/"
 
-          # 4. Build allemande (converts Linux-built arm64e Mach-O to new iOS 14+ arm64e ABI for Dopamine)
           git clone --depth 1 https://github.com/p0358/allemande.git "${RUNNER_TEMP}/allemande-src"
           g++ -std=c++20 -O2 -o "${RUNNER_TEMP}/allemande" "${RUNNER_TEMP}/allemande-src/main.cpp"
 
-          # 5. Hook allemande into Theos rules.mk right after lipo (before ldid signing)
           python3 - <<'PY'
           import os
           rules_path = os.path.join(os.environ["THEOS"], "makefiles/instance/rules.mk")
@@ -63,26 +67,28 @@ jobs:
           content = content.replace(marker, hook, 1)
           with open(rules_path, "w", encoding="utf-8") as f:
               f.write(content)
-          print("Successfully patched Theos rules.mk with allemande arm64e new-ABI hook.")
+          print("Patched Theos rules.mk with allemande arm64e new-ABI hook.")
           PY
 
-      - name: Build CarPlayProbe (iOS 26.0.1 Runtime Inspector)
+      - name: Build CarPlayProbe (Standalone Read-Only Inspector)
         working-directory: tools/probe_tweak
         run: |
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
 
-      - name: Build CarPlaySplit (Split-Screen Tweak Scaffold)
+      - name: Build CarPlaySplit (3-dylib + Settings Prefs Bundle)
         run: |
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
 
-      - name: Collect built .deb packages
+      - name: Collect .deb packages & generate Sileo APT Repository
         run: |
           mkdir -p dist
           cp packages/*.deb dist/
           cp tools/probe_tweak/packages/*.deb dist/
           ls -lh dist/
+          python3 scripts/build_sileo_repo.py dist prefs/Resources repo_site
+          ls -la repo_site/ repo_site/debs/
 
       - name: Upload rootless .deb artifacts
         uses: actions/upload-artifact@v4
@@ -90,3 +96,26 @@ jobs:
           name: carplaysplit-rootless-arm64e-debs
           path: dist/*.deb
           if-no-files-found: error
+
+      - name: Configure GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Sileo repo artifact for GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo_site
+
+  deploy-pages:
+    name: Deploy Sileo Repo to GitHub Pages
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

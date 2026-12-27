@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Cấu hình Chia Đôi CarPlay (iPhone 11 / 11 Pro Max)</string>
+			<key>footerText</key>
+			<string>Chế độ Hybrid giữ bản đồ CarPlay gốc bên Trái và mở App iPhone bên Phải — nhẹ RAM nhất cho máy 4GB RAM chạy iOS 26. Kéo vạch giữa trên màn xe để chỉnh tỷ lệ 25–75%, chạm đúp vạch giữa để đổi bên.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>enabled</string>
+			<key>label</key>
+			<string>Kích hoạt CarPlaySplit</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<real>0.5</real>
+			<key>key</key>
+			<string>defaultSplitRatio</string>
+			<key>validTitles</key>
+			<array>
+				<string>40 : 60</string>
+				<string>50 : 50</string>
+				<string>60 : 40</string>
+				<string>70 : 30</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<real>0.4</real>
+				<real>0.5</real>
+				<real>0.6</real>
+				<real>0.7</real>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<real>0.85</real>
+			<key>key</key>
+			<string>contentScale</string>
+			<key>validTitles</key>
+			<array>
+				<string>Thu 75%</string>
+				<string>Chuẩn 85%</string>
+				<string>Gốc 100%</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<real>0.75</real>
+				<real>0.85</real>
+				<real>1.0</real>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>cinemaFullscreenEnabled</string>
+			<key>label</key>
+			<string>Chế độ 1 màn Cinema Full-Screen + ← Trở về</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>onCarKeyboardEnabled</string>
+			<key>label</key>
+			<string>Bàn phím cảm ứng ngay trên màn hình xe</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Tối Ưu Pin, Nhiệt &amp; Màn OLED (11 Pro Max @3x · 4GB RAM)</string>
+			<key>footerText</key>
+			<string>Khóa trần độ phân giải logic (≤ 680pt) và 24/30 FPS giúp giảm ~48% VRAM Metal trên màn hình @3x. Mở khóa GPU sau khi đèn nền OLED tắt đen giúp chống lưu ảnh (burn-in) và tiết kiệm pin tối đa.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>gpu3xThermalCapEnabled</string>
+			<key>label</key>
+			<string>Tối ưu GPU @3x &amp; Giới hạn 24/30 FPS</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>deepMapFreezeEnabled</string>
+			<key>label</key>
+			<string>Đóng băng Bản đồ chạy ẩn (0 FPS + 0% GPS)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>oledPostLockGPUUnblank</string>
+			<key>label</key>
+			<string>Khóa màn OLED đen 0 mW vẫn chạy GPU mượt</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>autoDimPhoneOnCarPlay</string>
+			<key>label</key>
+			<string>Tự giảm độ sáng iPhone sau 15s khi lái</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Tắt hẳn Bản đồ chạy ngầm ngay</string>
+			<key>action</key>
+			<string>killBackgroundMapsNow</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Âm Thanh Vô-Lăng, CarPlay Không Dây &amp; Tùy Chọn Thêm</string>
+			<key>footerText</key>
+			<string>Trộn âm thanh thông minh chỉ gắn Mix+Duck cho App Bản đồ nên nút chuyển bài &amp; Play/Pause trên vô-lăng vẫn hoạt động zin với YouTube/Spotify. YouTube 2 cột iPad mặc định Tắt để tiết kiệm RAM @3x.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>smartAudioMixEnabled</string>
+			<key>label</key>
+			<string>Trộn âm thanh giữ nút vô-lăng (Bản đồ + Nhạc)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>wirelessAndCameraFixEnabled</string>
+			<key>label</key>
+			<string>Fix CarPlay không dây &amp; Tự phát lại sau Cam lùi</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>youtubeIPad2ColEnabled</string>
+			<key>label</key>
+			<string>YouTube 2 cột kiểu iPad (1 màn — Tốn RAM hơn)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>speedBubbleEnabled</string>
+			<key>label</key>
+			<string>Bong bóng tốc độ nổi (Mặc định Tắt cho mát máy)</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Test Tại Bàn &amp; Chẩn Đoán iOS 26 (Không Cần PC)</string>
+			<key>footerText</key>
+			<string>Mở màn Giả lập tại bàn để thử chia đôi ngay trên màn hình iPhone. Mục Báo cáo Runtime &amp; Log cho phép 1 chạm sao chép gửi sửa lỗi iOS 26.0.1 mà không cần máy tính hay SSH.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Bật / Tắt Giả lập CarPlay ngay trên iPhone</string>
+			<key>action</key>
+			<string>toggleDeskSimulator</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Quét Runtime iOS 26.0.1 ngay</string>
+			<key>action</key>
+			<string>triggerRuntimeProbeNow</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>Xem &amp; Sao chép Báo cáo iOS 26 / Log</string>
+			<key>detail</key>
+			<string>CPSLogProbeViewerController</string>
+			<key>isController</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Áp dụng &amp; Respring (sbreload)</string>
+			<key>action</key>
+			<string>respringDevice</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>CarPlaySplit</string>
+</dict>
+</plist>

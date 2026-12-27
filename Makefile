@@ -1,27 +1,47 @@
-THEOS_PACKAGE_SCHEME = rootless
-ARCHS = arm64e
-TARGET = iphone:clang:latest:15.0
+export THEOS_PACKAGE_SCHEME = rootless
+export TARGET = iphone:clang:16.5:15.0
+export ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = CarPlaySplit
+TWEAK_NAME = CarPlaySplitSB CarPlaySplitCarPlay CarPlaySplitClient
 
-CarPlaySplit_FILES = \
-	src/CPSPreferences.mm \
-	src/CPSDisplayHelper.mm \
-	src/CPSSceneHost.mm \
-	src/CPSPaneController.mm \
-	src/CPSAppPickerView.mm \
-	src/CPSSplitRootWindow.mm \
-	src/CPSSplitManager.mm \
-	src/hooks/SpringBoard.xm \
-	src/hooks/CarPlayApp.xm \
-	src/hooks/AppRuntime.xm
+CarPlaySplitSB_FILES = \
+	src/Common/CPSLogger.mm \
+	src/Common/CPSPreferences.mm \
+	src/Common/CPSRuntimeInspector.mm \
+	src/SpringBoard/CPSIPCBridge.mm \
+	src/SpringBoard/CPSDisplayHelper.mm \
+	src/SpringBoard/CPSSceneHost.mm \
+	src/SpringBoard/CPSPaneController.mm \
+	src/SpringBoard/CPSCinemaControlBarView.mm \
+	src/SpringBoard/CPSOnCarKeyboardView.mm \
+	src/SpringBoard/CPSAppPickerView.mm \
+	src/SpringBoard/CPSSplitRootWindow.mm \
+	src/SpringBoard/CPSSplitManager.mm \
+	src/SpringBoard/CarPlaySplitSB.x
+CarPlaySplitSB_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common -Isrc/SpringBoard
+CarPlaySplitSB_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore
 
-CarPlaySplit_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc
-CarPlaySplit_FRAMEWORKS = Foundation UIKit QuartzCore AVFoundation
+CarPlaySplitCarPlay_FILES = \
+	src/Common/CPSLogger.mm \
+	src/Common/CPSPreferences.mm \
+	src/Common/CPSRuntimeInspector.mm \
+	src/CarPlay/CarPlaySplitCarPlay.x
+CarPlaySplitCarPlay_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common
+CarPlaySplitCarPlay_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore
+
+CarPlaySplitClient_FILES = \
+	src/Common/CPSLogger.mm \
+	src/Common/CPSPreferences.mm \
+	src/Client/CarPlaySplitClient.x
+CarPlaySplitClient_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common
+CarPlaySplitClient_FRAMEWORKS = Foundation UIKit AVFoundation CoreMedia MediaPlayer CoreLocation QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
+SUBPROJECTS += prefs
+include $(THEOS_MAKE_PATH)/aggregate.mk
+
 after-install::
-	install.exec "killall -9 SpringBoard || true"
+	install.exec "sbreload || killall -9 SpringBoard || true"

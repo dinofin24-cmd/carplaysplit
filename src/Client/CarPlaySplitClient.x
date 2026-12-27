@@ -1,0 +1,638 @@
+#import "CPSCommon.h"
+#import "CPSLogger.h"
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <MediaPlayer/MediaPlayer.h>
+#import <CoreLocation/CoreLocation.h>
+#import <QuartzCore/QuartzCore.h>
+
+// Per-process runtime state synced over localhost UDP from SpringBoard
+static NSString *gMyBundleID = nil;
+static BOOL gIsNavApp = NO;
+static BOOL gIsYouTube = NO;
+static BOOL gTweakEnabled = YES;
+static BOOL gIsHostedInCarPlay = NO;
+static BOOL gDeepFrozen = NO;
+static BOOL gAudioMixEnabled = YES;
+static BOOL gWirelessFixEnabled = YES;
+static BOOL gFPSCapEnabled = YES;
+static BOOL gOnCarKBEnabled = YES;
+static BOOL gYTiPadActive = NO;
+
+static int gClientListenFD = -1;
+static uint16_t gClientListenPort = 0;
+static dispatch_queue_t gClientQueue = nil;
+static dispatch_source_t gClientReadSource = nil;
+
+static NSHashTable<CADisplayLink *> *gTrackedDisplayLinks = nil;
+static NSHashTable<CLLocationManager *> *gTrackedLocManagers = nil;
+static NSHashTable<AVPlayer *> *gTrackedAVPlayers = nil;
+static NSHashTable<AVSampleBufferRenderSynchronizer *> *gTrackedRenderSyncs = nil;
+static __weak UIResponder *gFocusedKeyInput = nil;
+static BOOL gArmedCameraResume = NO;
+static BOOL gWasPlayingBeforeCam = NO;
+
+static void CPSEnsureClientTables(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gTrackedDisplayLinks = [NSHashTable weakObjectsHashTable];
+        gTrackedLocManagers = [NSHashTable weakObjectsHashTable];
+        gTrackedAVPlayers = [NSHashTable weakObjectsHashTable];
+        gTrackedRenderSyncs = [NSHashTable weakObjectsHashTable];
+    });
+}
+
+#pragma mark - @3x GPU FPS Cap & Deep Map Freeze
+
+static void CPSApplyGPUViewPauseRecursive(UIView *v, BOOL paused) {
+    if (!v) return;
+    static Class sMTK = Nil, sGLK = Nil, sEAGL = Nil, sMetal = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sMTK = NSClassFromString(@"MTKView");
+        sGLK = NSClassFromString(@"GLKView");
+        sEAGL = NSClassFromString(@"CAEAGLLayer");
+        sMetal = NSClassFromString(@"CAMetalLayer");
+    });
+    BOOL isRender = (sMTK && [v isKindOfClass:sMTK]) ||
+                    (sGLK && [v isKindOfClass:sGLK]) ||
+                    (sEAGL && [v.layer isKindOfClass:sEAGL]) ||
+                    (sMetal && [v.layer isKindOfClass:sMetal]);
+    if (isRender) {
+        if ([v respondsToSelector:@selector(setPaused:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(v, @selector(setPaused:), paused);
+        }
+        v.layer.speed = paused ? 0.0f : 1.0f;
+    }
+    for (UIView *sub in v.subviews) {
+        CPSApplyGPUViewPauseRecursive(sub, paused);
+    }
+}
+
+static void CPSApplyDisplayLinkAndFreezeState(void) {
+    CPSEnsureClientTables();
+    BOOL freezeNow = (gIsNavApp && gDeepFrozen);
+    float targetFPS = gIsNavApp ? 24.0f : 30.0f;
+
+    for (CADisplayLink *dl in gTrackedDisplayLinks) {
+        if (!dl) continue;
+        if (freezeNow) {
+            dl.paused = YES;
+        } else {
+            dl.paused = NO;
+            if (gIsHostedInCarPlay && gFPSCapEnabled) {
+                if (@available(iOS 15.0, *)) {
+                    dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, targetFPS, targetFPS);
+                } else {
+                    dl.preferredFramesPerSecond = (NSInteger)targetFPS;
+                }
+            } else {
+                if (@available(iOS 15.0, *)) {
+                    dl.preferredFrameRateRange = CAFrameRateRangeMake(0.0f, 0.0f, 0.0f);
+                } else {
+                    dl.preferredFramesPerSecond = 0;
+                }
+            }
+        }
+    }
+
+    if (gIsNavApp) {
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                    CPSApplyGPUViewPauseRecursive(w, freezeNow);
+                }
+            }
+        }
+        if (freezeNow) {
+            for (CLLocationManager *lm in gTrackedLocManagers) {
+                if (!lm) continue;
+                lm.pausesLocationUpdatesAutomatically = YES;
+                @try { lm.allowsBackgroundLocationUpdates = NO; } @catch (__unused NSException *e) {}
+                [lm stopUpdatingLocation];
+            }
+        }
+    }
+}
+
+#pragma mark - Camera 360° / Reverse Camera Auto-Resume & Cinema Media Commands
+
+static void CPSFlushFailedVideoLayersInLayer(CALayer *layer) {
+    if (!layer) return;
+    if ([layer isKindOfClass:[AVSampleBufferDisplayLayer class]]) {
+        AVSampleBufferDisplayLayer *sbdl = (AVSampleBufferDisplayLayer *)layer;
+        if (sbdl.status == AVQueuedSampleBufferRenderingStatusFailed) {
+            [sbdl flush];
+        }
+    }
+    for (CALayer *sub in [layer.sublayers copy]) {
+        CPSFlushFailedVideoLayersInLayer(sub);
+    }
+}
+
+static BOOL CPSIsMediaPlayingNow(void) {
+    CPSEnsureClientTables();
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        if (p && p.rate > 0.05f) return YES;
+    }
+    for (AVSampleBufferRenderSynchronizer *s in gTrackedRenderSyncs) {
+        if (s && s.rate > 0.05f) return YES;
+    }
+    NSDictionary *np = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    NSNumber *rate = np ? np[MPNowPlayingInfoPropertyPlaybackRate] : nil;
+    return ([rate isKindOfClass:[NSNumber class]] && rate.doubleValue > 0.05);
+}
+
+static void CPSInvokeRemoteCommand(MPRemoteCommand *cmd) {
+    if (!cmd) return;
+    Class evtCls = NSClassFromString(@"MPRemoteCommandEvent");
+    SEL evtSel = NSSelectorFromString(@"eventWithCommand:mediaRemoteType:options:");
+    SEL invSel = NSSelectorFromString(@"invokeCommandWithEvent:completion:");
+    if (evtCls && [evtCls respondsToSelector:evtSel] && [cmd respondsToSelector:invSel]) {
+        id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, cmd, 0, nil);
+        if (evt) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(cmd, invSel, evt, nil);
+        }
+    }
+}
+
+static void CPSHandleMediaCommand(NSString *action) {
+    CPSEnsureClientTables();
+    MPRemoteCommandCenter *rcc = [MPRemoteCommandCenter sharedCommandCenter];
+    if ([action isEqualToString:@"playpause"]) {
+        BOOL playing = CPSIsMediaPlayingNow();
+        for (AVPlayer *p in gTrackedAVPlayers) {
+            if (playing) [p pause]; else [p play];
+        }
+        CPSInvokeRemoteCommand(playing ? rcc.pauseCommand : rcc.playCommand);
+    } else if ([action isEqualToString:@"prev"]) {
+        CPSInvokeRemoteCommand(rcc.previousTrackCommand);
+    } else if ([action isEqualToString:@"next"]) {
+        CPSInvokeRemoteCommand(rcc.nextTrackCommand);
+    } else if ([action isEqualToString:@"skip-15"] || [action isEqualToString:@"skip+15"]) {
+        double delta = [action isEqualToString:@"skip-15"] ? -15.0 : 15.0;
+        for (AVPlayer *p in gTrackedAVPlayers) {
+            CMTime cur = p.currentTime;
+            if (CMTIME_IS_NUMERIC(cur)) {
+                double target = MAX(0.0, CMTimeGetSeconds(cur) + delta);
+                [p seekToTime:CMTimeMakeWithSeconds(target, 600)];
+            }
+        }
+    }
+}
+
+static void CPSHandleCameraReturnResume(void) {
+    if (gIsNavApp || !gWirelessFixEnabled || !gArmedCameraResume) return;
+    gArmedCameraResume = NO;
+    if (!gWasPlayingBeforeCam || CPSIsMediaPlayingNow()) return;
+
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                CPSFlushFailedVideoLayersInLayer(w.layer);
+            }
+        }
+    }
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        [p play];
+    }
+    CPSInvokeRemoteCommand([MPRemoteCommandCenter sharedCommandCenter].playCommand);
+    CPSLog(@"CLIENT", @"Auto-resumed media playback after Reverse/360 camera return (%@)", gMyBundleID);
+}
+
+#pragma mark - On-Car Keyboard Client Responder Bridge
+
+static UIResponder *CPSResolveEditableResponder(id candidate) {
+    if (![candidate isKindOfClass:[UIResponder class]]) return nil;
+    if ([candidate isKindOfClass:[UITextField class]]) return (UIResponder *)candidate;
+    if ([candidate isKindOfClass:[UITextView class]]) {
+        return ((UITextView *)candidate).isEditable ? (UIResponder *)candidate : nil;
+    }
+    if ([candidate respondsToSelector:@selector(delegate)]) {
+        id del = CPSSafeInvoke(candidate, @"delegate");
+        if ([del isKindOfClass:[UITextField class]]) return (UIResponder *)del;
+        if ([del isKindOfClass:[UITextView class]] && ((UITextView *)del).isEditable) return (UIResponder *)del;
+    }
+    if ([candidate isKindOfClass:[UIView class]]) {
+        UIView *cur = ((UIView *)candidate).superview;
+        for (int i = 0; cur && i < 6; i++, cur = cur.superview) {
+            if ([cur isKindOfClass:[UITextField class]]) return cur;
+            if ([cur isKindOfClass:[UITextView class]] && ((UITextView *)cur).isEditable) return cur;
+        }
+    }
+    if ([candidate conformsToProtocol:@protocol(UIKeyInput)]) return (UIResponder *)candidate;
+    return nil;
+}
+
+static NSString *CPSCurrentTextOfResponder(UIResponder *r) {
+    if ([r isKindOfClass:[UITextField class]]) return ((UITextField *)r).text ?: @"";
+    if ([r isKindOfClass:[UITextView class]]) return ((UITextView *)r).text ?: @"";
+    return @"";
+}
+
+static void CPSNotifyResponderChanged(UIResponder *r) {
+    if ([r isKindOfClass:[UITextField class]]) {
+        UITextField *tf = (UITextField *)r;
+        [tf sendActionsForControlEvents:UIControlEventEditingChanged];
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:tf];
+        UIView *cur = tf.superview;
+        for (int i = 0; cur && i < 6; i++, cur = cur.superview) {
+            if ([cur isKindOfClass:[UISearchBar class]]) {
+                UISearchBar *sb = (UISearchBar *)cur;
+                if ([sb.delegate respondsToSelector:@selector(searchBar:textDidChange:)]) {
+                    [sb.delegate searchBar:sb textDidChange:(tf.text ?: @"")];
+                }
+                break;
+            }
+        }
+    } else if ([r isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)r;
+        if ([tv.delegate respondsToSelector:@selector(textViewDidChange:)]) {
+            [tv.delegate textViewDidChange:tv];
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextViewTextDidChangeNotification object:tv];
+    }
+    NSString *txt = [CPSCurrentTextOfResponder(r) stringByReplacingOccurrencesOfString:@"|" withString:@" "];
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"KB_TEXT|%@|%@", gMyBundleID, txt]);
+}
+
+static void CPSApplyKeyboardCommand(NSString *cmd) {
+    UIResponder *r = gFocusedKeyInput;
+    if (!r) return;
+    if ([cmd hasPrefix:@"KB_INS|"]) {
+        NSString *ins = [cmd substringFromIndex:7];
+        if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
+            [(id<UIKeyInput>)r insertText:ins];
+        } else if ([r isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)r;
+            tf.text = [(tf.text ?: @"") stringByAppendingString:ins];
+        }
+        CPSNotifyResponderChanged(r);
+    } else if ([cmd isEqualToString:@"KB_BS"]) {
+        if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
+            [(id<UIKeyInput>)r deleteBackward];
+        }
+        CPSNotifyResponderChanged(r);
+    } else if ([cmd isEqualToString:@"KB_CLEAR"]) {
+        if ([r isKindOfClass:[UITextField class]]) ((UITextField *)r).text = @"";
+        else if ([r isKindOfClass:[UITextView class]]) ((UITextView *)r).text = @"";
+        CPSNotifyResponderChanged(r);
+    } else if ([cmd isEqualToString:@"KB_RET"]) {
+        if ([r isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)r;
+            if ([tf.delegate respondsToSelector:@selector(textFieldShouldReturn:)]) {
+                [tf.delegate textFieldShouldReturn:tf];
+            }
+            [tf sendActionsForControlEvents:UIControlEventEditingDidEndOnExit];
+            UIView *cur = tf.superview;
+            for (int i = 0; cur && i < 6; i++, cur = cur.superview) {
+                if ([cur isKindOfClass:[UISearchBar class]]) {
+                    UISearchBar *sb = (UISearchBar *)cur;
+                    if ([sb.delegate respondsToSelector:@selector(searchBarSearchButtonClicked:)]) {
+                        [sb.delegate searchBarSearchButtonClicked:sb];
+                    }
+                    break;
+                }
+            }
+        } else if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
+            [(id<UIKeyInput>)r insertText:@"\n"];
+        }
+        [r resignFirstResponder];
+    }
+}
+
+#pragma mark - Optional YouTube iPad 2-Column Hook (OFF by default)
+
+typedef BOOL (*CPSYTIsIPadIMP)(id, SEL);
+static CPSYTIsIPadIMP gOrigYTIsIPad = NULL;
+
+static BOOL CPSHookedYTIsIPad(id self, SEL _cmd) {
+    if (gIsYouTube && gYTiPadActive && gIsHostedInCarPlay) return YES;
+    return gOrigYTIsIPad ? gOrigYTIsIPad(self, _cmd) : NO;
+}
+
+static void CPSInstallYouTubeIPadHookIfNeeded(void) {
+    if (!gIsYouTube) return;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class cls = objc_getClass("YTCommonUtils");
+        if (cls) {
+            Method m = class_getClassMethod(cls, NSSelectorFromString(@"isIPad"));
+            if (m) {
+                gOrigYTIsIPad = (CPSYTIsIPadIMP)method_setImplementation(m, (IMP)CPSHookedYTIsIPad);
+            }
+        }
+    });
+}
+
+#pragma mark - Client UDP Listener & Sync
+
+static void CPSStartClientUDPBridge(void) {
+    if (gClientListenFD >= 0) return;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    CPSSetSocketNonBlockingSafe(fd);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(0); // ephemeral port
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+
+    socklen_t alen = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
+        gClientListenPort = ntohs(addr.sin_port);
+    }
+
+    gClientListenFD = fd;
+    gClientQueue = dispatch_queue_create("com.carplaysplit.client.udp", DISPATCH_QUEUE_SERIAL);
+    gClientReadSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, gClientQueue);
+    dispatch_source_set_event_handler(gClientReadSource, ^{
+        char buf[1024];
+        while (YES) {
+            ssize_t n = recvfrom(gClientListenFD, buf, sizeof(buf) - 1, MSG_DONTWAIT, NULL, NULL);
+            if (n <= 0) break;
+            buf[n] = '\0';
+            NSString *msg = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([msg hasPrefix:@"PREFS!|"]) {
+                    for (NSString *part in [[msg substringFromIndex:7] componentsSeparatedByString:@"|"]) {
+                        if ([part hasPrefix:@"enabled="]) gTweakEnabled = [[part substringFromIndex:8] boolValue];
+                        else if ([part hasPrefix:@"hosted="]) gIsHostedInCarPlay = [[part substringFromIndex:7] boolValue];
+                        else if ([part hasPrefix:@"freezeMap="]) gDeepFrozen = [[part substringFromIndex:10] boolValue];
+                        else if ([part hasPrefix:@"audioMix="]) gAudioMixEnabled = [[part substringFromIndex:9] boolValue];
+                        else if ([part hasPrefix:@"wirelessFix="]) gWirelessFixEnabled = [[part substringFromIndex:12] boolValue];
+                        else if ([part hasPrefix:@"fpsCap="]) gFPSCapEnabled = [[part substringFromIndex:7] boolValue];
+                        else if ([part hasPrefix:@"ytIPad="]) gYTiPadActive = [[part substringFromIndex:7] boolValue];
+                        else if ([part hasPrefix:@"onCarKB="]) gOnCarKBEnabled = [[part substringFromIndex:8] boolValue];
+                    }
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"CARPLAY_HOSTED|1"]) {
+                    gIsHostedInCarPlay = YES;
+                    gDeepFrozen = NO;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"CARPLAY_HOSTED|0"]) {
+                    gIsHostedInCarPlay = NO;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"MAP_FREEZE|1"]) {
+                    gDeepFrozen = YES;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"MAP_FREEZE|0"]) {
+                    gDeepFrozen = NO;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"FPS_CAP|1"]) {
+                    gFPSCapEnabled = YES;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"FPS_CAP|0"]) {
+                    gFPSCapEnabled = NO;
+                    CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg isEqualToString:@"YT_IPAD|1"]) {
+                    gYTiPadActive = YES;
+                    CPSInstallYouTubeIPadHookIfNeeded();
+                } else if ([msg isEqualToString:@"YT_IPAD|0"]) {
+                    gYTiPadActive = NO;
+                } else if ([msg isEqualToString:@"CAM_ARM_RESUME"]) {
+                    gWasPlayingBeforeCam = CPSIsMediaPlayingNow();
+                    gArmedCameraResume = YES;
+                } else if ([msg isEqualToString:@"CAM_RESUME"]) {
+                    CPSHandleCameraReturnResume();
+                } else if ([msg hasPrefix:@"MEDIA_CMD|"]) {
+                    CPSHandleMediaCommand([msg substringFromIndex:10]);
+                } else if ([msg hasPrefix:@"KB_"]) {
+                    CPSApplyKeyboardCommand(msg);
+                }
+            });
+        }
+    });
+    dispatch_resume(gClientReadSource);
+
+    // Query initial state from SpringBoard over the same socket so SpringBoard learns our port
+    if (gClientListenPort > 1024 && gMyBundleID.length) {
+        struct sockaddr_in sbAddr;
+        memset(&sbAddr, 0, sizeof(sbAddr));
+        sbAddr.sin_family = AF_INET;
+        sbAddr.sin_port = htons(kCPSUDPPortSpringBoard);
+        sbAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        NSString *q = [NSString stringWithFormat:@"PREFS?|%@|%u", gMyBundleID, gClientListenPort];
+        NSData *qd = [q dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(gClientListenFD, qd.bytes, qd.length, MSG_DONTWAIT, (const struct sockaddr *)&sbAddr, sizeof(sbAddr));
+    }
+}
+
+#pragma mark - Client Hooks
+
+%group CLIENT_HOOKS
+
+// 1. Smart Audio Mixing: ONLY Navigation apps get MixWithOthers + DuckOthers!
+//    Media apps (YouTube, Spotify...) keep exclusive Playback so Steering-Wheel buttons work natively!
+%hook AVAudioSession
+
+- (BOOL)setCategory:(AVAudioSessionCategory)category
+        withOptions:(AVAudioSessionCategoryOptions)options
+              error:(NSError **)outError {
+    if (gTweakEnabled && gAudioMixEnabled && gIsNavApp) {
+        if ([category isEqualToString:AVAudioSessionCategorySoloAmbient]) {
+            category = AVAudioSessionCategoryAmbient;
+        }
+        if ([category isEqualToString:AVAudioSessionCategoryPlayback] ||
+            [category isEqualToString:AVAudioSessionCategoryAmbient] ||
+            [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
+            options |= AVAudioSessionCategoryOptionMixWithOthers;
+            if (![category isEqualToString:AVAudioSessionCategoryAmbient]) {
+                options |= AVAudioSessionCategoryOptionDuckOthers;
+            }
+        }
+    }
+    return %orig(category, options, outError);
+}
+
+- (BOOL)setCategory:(AVAudioSessionCategory)category
+               mode:(AVAudioSessionMode)mode
+            options:(AVAudioSessionCategoryOptions)options
+              error:(NSError **)outError {
+    if (gTweakEnabled && gAudioMixEnabled && gIsNavApp) {
+        if ([category isEqualToString:AVAudioSessionCategorySoloAmbient]) {
+            category = AVAudioSessionCategoryAmbient;
+        }
+        if ([category isEqualToString:AVAudioSessionCategoryPlayback] ||
+            [category isEqualToString:AVAudioSessionCategoryAmbient] ||
+            [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
+            options |= AVAudioSessionCategoryOptionMixWithOthers;
+            if (![category isEqualToString:AVAudioSessionCategoryAmbient]) {
+                options |= AVAudioSessionCategoryOptionDuckOthers;
+            }
+        }
+    }
+    return %orig(category, mode, options, outError);
+}
+
+%end
+
+// 2. Wireless CarPlay Video Fix: prevent black screen / "Connected to AirPlay" takeover
+%hook UIScreen
+
+- (BOOL)isCaptured {
+    if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook AVPlayer
+
+- (instancetype)init {
+    id obj = %orig;
+    if (obj) {
+        CPSEnsureClientTables();
+        [gTrackedAVPlayers addObject:obj];
+    }
+    return obj;
+}
+
+- (void)setAllowsExternalPlayback:(BOOL)allows {
+    if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
+        %orig(NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)play {
+    CPSEnsureClientTables();
+    [gTrackedAVPlayers addObject:self];
+    if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
+        [self setAllowsExternalPlayback:NO];
+    }
+    %orig;
+}
+
+%end
+
+%hook AVSampleBufferRenderSynchronizer
+
+- (instancetype)init {
+    id obj = %orig;
+    if (obj) {
+        CPSEnsureClientTables();
+        [gTrackedRenderSyncs addObject:obj];
+    }
+    return obj;
+}
+
+%end
+
+// 3. @3x Thermal & Battery Optimizer: 24 FPS Nav / 30 FPS Media cap + Deep Map Freeze
+%hook CADisplayLink
+
++ (CADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)sel {
+    CADisplayLink *dl = %orig;
+    if (dl) {
+        CPSEnsureClientTables();
+        [gTrackedDisplayLinks addObject:dl];
+        if (gIsNavApp && gDeepFrozen) {
+            dl.paused = YES;
+        } else if (gIsHostedInCarPlay && gFPSCapEnabled) {
+            float fps = gIsNavApp ? 24.0f : 30.0f;
+            if (@available(iOS 15.0, *)) {
+                dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, fps, fps);
+            } else {
+                dl.preferredFramesPerSecond = (NSInteger)fps;
+            }
+        }
+    }
+    return dl;
+}
+
+%end
+
+%hook CLLocationManager
+
+- (void)startUpdatingLocation {
+    CPSEnsureClientTables();
+    [gTrackedLocManagers addObject:self];
+    if (gIsNavApp && gDeepFrozen) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+// 4. Unlock interface orientations when hosted in CarPlaySplit
+%hook UIApplication
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    if (gTweakEnabled && gIsHostedInCarPlay) {
+        return UIInterfaceOrientationMaskAllButUpsideDown;
+    }
+    return %orig;
+}
+
+%end
+
+// 5. On-Car Touch Keyboard responder hooks
+%hook UIResponder
+
+- (BOOL)becomeFirstResponder {
+    BOOL ok = %orig;
+    if (ok && gTweakEnabled && gIsHostedInCarPlay && gOnCarKBEnabled && gClientListenPort > 1024) {
+        UIResponder *editable = CPSResolveEditableResponder(self);
+        if (editable) {
+            gFocusedKeyInput = editable;
+            NSString *txt = [CPSCurrentTextOfResponder(editable) stringByReplacingOccurrencesOfString:@"|" withString:@" "];
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard,
+                             [NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", gMyBundleID, gClientListenPort, txt]);
+        }
+    }
+    return ok;
+}
+
+- (BOOL)resignFirstResponder {
+    BOOL wasTarget = (gFocusedKeyInput != nil && (self == gFocusedKeyInput || CPSResolveEditableResponder(self) == gFocusedKeyInput));
+    BOOL ok = %orig;
+    if (ok && wasTarget && gIsHostedInCarPlay) {
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"KB_BLUR|%@", gMyBundleID]);
+    }
+    return ok;
+}
+
+%end
+
+%end // CLIENT_HOOKS
+
+%ctor {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    NSString *path = [[NSBundle mainBundle] bundlePath];
+    if (!bid.length || !path.length) return;
+
+    // Exclude system daemons, SpringBoard, CarPlayApp, Preferences
+    if ([bid isEqualToString:@"com.apple.springboard"] ||
+        [bid isEqualToString:@"com.apple.CarPlayApp"] ||
+        [bid isEqualToString:@"com.apple.Preferences"]) {
+        return;
+    }
+
+    BOOL isUserApp = ([path containsString:@".app"] && ![bid hasPrefix:@"com.apple."]);
+    BOOL isAllowedApple = ([bid isEqualToString:@"com.apple.Maps"] || [bid isEqualToString:@"com.apple.mobilesafari"]);
+    if (!isUserApp && !isAllowedApple) return;
+
+    gMyBundleID = [bid copy];
+    gIsNavApp = CPSIsNavigationBundleID(bid);
+    gIsYouTube = [bid isEqualToString:@"com.google.ios.youtube"];
+
+    %init(CLIENT_HOOKS);
+    if (gIsYouTube) {
+        CPSInstallYouTubeIPadHookIfNeeded();
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CPSStartClientUDPBridge();
+    });
+}

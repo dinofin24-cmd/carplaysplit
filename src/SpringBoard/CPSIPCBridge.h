@@ -1,0 +1,32 @@
+#pragma once
+
+#import "CPSCommon.h"
+
+@protocol CPSIPCBridgeDelegate <NSObject>
+@optional
+- (void)ipcBridgeDidReceiveCarPlayMetricsContentFrame:(CGRect)contentFrame
+                                           fullBounds:(CGRect)fullBounds
+                                            dockRight:(BOOL)dockRight
+                                             wireless:(BOOL)wireless
+                                             screenID:(NSString *)screenID;
+- (void)ipcBridgeDidReceiveCarPlayScreenUnavailable;
+- (void)ipcBridgeDidReceiveCarPlayScreenReturn;
+- (void)ipcBridgeDidReceiveKeyboardFocusForBundleID:(NSString *)bundleID previewText:(NSString *)text;
+- (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text;
+- (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID;
+- (void)ipcBridgeDidReceiveMediaStateForBundleID:(NSString *)bundleID isPlaying:(BOOL)isPlaying title:(NSString *)title;
+- (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
+- (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
+@end
+
+@interface CPSIPCBridge : NSObject
+
++ (instancetype)sharedInstance;
+@property (nonatomic, weak) id<CPSIPCBridgeDelegate> delegate;
+
+- (void)start;
+- (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
+- (void)broadcastCommandToAllClients:(NSString *)cmd;
+- (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio;
+
+@end
