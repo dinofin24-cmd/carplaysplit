@@ -8,7 +8,7 @@ Tweak chia đôi màn hình **Apple CarPlay** tối ưu chuyên biệt cho **iPh
 
 1. Mở **Sileo** trên iPhone 11 / 11 Pro Max → mục **Nguồn (Sources)** → bấm **`+`** và thêm:
    ```text
-   https://dinofin24-cmd.github.io/CarPlaySplit/
+   https://dinofin24-cmd.github.io/carplaysplit/
    ```
    *(Hoặc mở link trên bằng Safari trên iPhone và bấm nút **Thêm vào Sileo**).*
 2. Tìm và cài **`CarPlaySplit`** → **Respring**.

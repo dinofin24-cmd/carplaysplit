@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Builds a complete rootless Sileo / Zebra APT repository for GitHub Pages:
-  https://dinofin24-cmd.github.io/CarPlaySplit/
+  https://dinofin24-cmd.github.io/carplaysplit/
 """
 import bz2
 import datetime
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-REPO_URL = os.environ.get("CPS_REPO_URL", "https://dinofin24-cmd.github.io/CarPlaySplit").rstrip("/")
+REPO_URL = os.environ.get("CPS_REPO_URL", "https://dinofin24-cmd.github.io/carplaysplit").rstrip("/")
 
 
 def hashes_and_size(path: str):
