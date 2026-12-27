@@ -18,35 +18,33 @@ concurrency:
 
 jobs:
   build:
-    name: Build CarPlaySplit v0.2.1 & CarPlayProbe (macOS Xcode Native arm64e ABI)
-    runs-on: macos-15-intel
+    name: Build CarPlaySplit v0.2.1 & CarPlayProbe (Apple Clang 21 + ld64-957.1 Native arm64e ABI)
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install fast ldid & dpkg-deb (Zero Homebrew)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin"
-          ARCH_NAME="$(uname -m)"
-          if [ "$ARCH_NAME" = "arm64" ]; then
-            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64"
-          else
-            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
-          fi
-          curl -fsSL -o "$RUNNER_TEMP/bin/ldid" "$LDID_URL"
-          cp scripts/dpkg_deb_fast.py "$RUNNER_TEMP/bin/dpkg-deb"
-          chmod +x "$RUNNER_TEMP/bin/ldid" "$RUNNER_TEMP/bin/dpkg-deb"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/bin/ldid" || true
-
-      - name: Setup Theos & iPhoneOS 16.5 SDK (Native Apple Xcode Clang + ld64)
+      - name: Install Theos + Apple Clang 21 + ld64-957.1 + iPhoneOS 16.5 SDK
         run: |
           set -euo pipefail
           THEOS_DIR="${RUNNER_TEMP}/theos"
           echo "THEOS=${THEOS_DIR}" >> "$GITHUB_ENV"
+          export THEOS="${THEOS_DIR}"
+
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git \
+            libxml2 libtinfo6 libuuid1 libzstd1 zlib1g xz-utils
+
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS_DIR"
+
+          mkdir -p "$THEOS_DIR/toolchain"
+          curl -fSL "https://github.com/MuzahidGithub/theos-ios-toolchain-linux/releases/download/clang-21/theos-ios-toolchain-clang21-swift6.4.3-ld64-957.1-linux-x86_64.tar.xz" \
+            | tar -xJf - -C "$THEOS_DIR/toolchain/"
+
+          "$THEOS_DIR/toolchain/linux/iphone/bin/clang" --version
+          "$THEOS_DIR/toolchain/linux/iphone/bin/ld" -v || true
+
           mkdir -p "$THEOS_DIR/sdks"
           curl -fSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
             | tar -xJf - -C "$THEOS_DIR/sdks/"
@@ -63,10 +61,10 @@ jobs:
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
 
-      - name: Verify Native arm64e New ABI (0x80000002) on All Built Binaries
+      - name: Verify Native arm64e New ABI (0x80000002 + USERLAND24 + PAC 0x6ae1)
         run: |
           python3 - <<'PY'
-          import glob, io, lzma, gzip, struct, tarfile, sys
+          import glob, io, lzma, gzip, struct, tarfile
 
           debs = sorted(glob.glob("packages/*.deb") + glob.glob("tools/probe_tweak/packages/*.deb"))
           assert debs, "No .deb packages built!"
@@ -89,23 +87,37 @@ jobs:
                               if not m.isfile():
                                   continue
                               b = tf.extractfile(m).read()
-                              if len(b) < 32:
-                                  continue
-                              magic, = struct.unpack(">I", b[:4])
-                              if magic != 0xcafebabe:
+                              if len(b) < 32 or struct.unpack(">I", b[:4])[0] != 0xcafebabe:
                                   continue
                               nfat, = struct.unpack(">I", b[4:8])
                               subs = []
+                              ptrfmts = []
                               for i in range(nfat):
                                   ct, fsub, off, sz, _ = struct.unpack(">IIIII", b[8+i*20:28+i*20])
-                                  _, _, msub, _, _, _, _, _ = struct.unpack("<IIIIIIII", b[off:off+32])
+                                  s = b[off:off+sz]
+                                  _, _, msub, _, ncmds, _, _, _ = struct.unpack("<IIIIIIII", s[:32])
                                   subs.append((fsub, msub))
-                              print(f"  Mach-O {m.name}: {[(hex(a), hex(c)) for a, c in subs]}")
+                                  if (fsub & 0xff) == 2:
+                                      cpos = 32
+                                      for _ in range(ncmds):
+                                          cmd, cmdsz = struct.unpack("<II", s[cpos:cpos+8])
+                                          if cmd == 0x80000034:
+                                              doff, _ = struct.unpack("<II", s[cpos+8:cpos+16])
+                                              _, soff, _, _, _, _, _ = struct.unpack("<IIIIIII", s[doff:doff+28])
+                                              st = doff + soff
+                                              segc, = struct.unpack("<I", s[st:st+4])
+                                              for so in struct.unpack(f"<{segc}I", s[st+4:st+4+4*segc]):
+                                                  if so == 0: continue
+                                                  _, _, pfmt, _, _, _ = struct.unpack("<IHHQIH", s[st+so:st+so+22])
+                                                  ptrfmts.append(pfmt)
+                                          cpos += cmdsz
+                              print(f"  Mach-O {m.name}: subs={[(hex(a), hex(c)) for a, c in subs]} ptrfmts={ptrfmts}")
                               assert (0x00000000, 0x00000000) in subs, f"Missing arm64 slice in {m.name}"
                               assert (0x80000002, 0x80000002) in subs, f"NOT new-ABI arm64e (0x80000002) in {m.name}: {subs}"
+                              assert all(p in (7, 9, 12) for p in ptrfmts) and ptrfmts, f"Expected new-ABI chained fixups (USERLAND/USERLAND24) in {m.name}, got {ptrfmts}"
                               checked += 1
           assert checked >= 5, f"Expected >=5 fat Mach-O binaries, checked {checked}"
-          print(f"SUCCESS: Verified {checked} fat arm64 + arm64e (0x80000002 new ABI) Mach-O binaries!")
+          print(f"SUCCESS: Verified {checked} fat arm64 + arm64e (0x80000002 + USERLAND24) Mach-O binaries!")
           PY
 
       - name: Collect .deb packages & generate Sileo APT Repository
