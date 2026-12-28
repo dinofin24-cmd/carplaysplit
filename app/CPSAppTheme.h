@@ -98,4 +98,5 @@ typedef NS_ENUM(NSInteger, CPSRowKind) {
 @interface CPSBaseSettingsTableController : UITableViewController
 @property (nonatomic, copy) NSArray<CPSSettingSection *> *sections;
 - (void)rebuildSections;
+- (void)handleInternalPrefsUpdate;
 @end
