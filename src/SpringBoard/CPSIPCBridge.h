@@ -15,6 +15,12 @@
 - (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text;
 - (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID;
 - (void)ipcBridgeDidReceiveMediaStateForBundleID:(NSString *)bundleID isPlaying:(BOOL)isPlaying title:(NSString *)title;
+- (void)ipcBridgeDidReceiveHUDDataFromBundleID:(NSString *)bundleID
+                                      speedKmh:(NSInteger)speedKmh
+                                    speedLimit:(NSInteger)speedLimit
+                                     alertCode:(NSString *)alertCode
+                                distanceMeters:(NSInteger)distanceMeters
+                                    alertTitle:(NSString *)alertTitle;
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
 @end

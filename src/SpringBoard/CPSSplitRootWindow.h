@@ -5,6 +5,8 @@
 #import "CPSAppPickerView.h"
 #import "CPSCinemaControlBarView.h"
 #import "CPSOnCarKeyboardView.h"
+#import "CPSCustomDockView.h"
+#import "CPSTrafficHUDView.h"
 
 @class CPSSplitRootWindow;
 
@@ -20,9 +22,14 @@
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSetCinemaFullscreen:(BOOL)fullscreen;
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didRequestMediaCommand:(NSString *)command;
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSendKeyboardCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didTapDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didLongPressDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName;
+- (void)splitRootWindowDidTapDockHome:(CPSSplitRootWindow *)window;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didMoveHUDToNormalizedPoint:(CGPoint)normCenter;
+- (void)splitRootWindowDidRequestCycleHUDSource:(CPSSplitRootWindow *)window;
 @end
 
-@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate>
+@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate>
 
 @property (nonatomic, weak) id<CPSSplitRootWindowDelegate> delegate;
 @property (nonatomic, strong, readonly) UIWindow *nativeWindow;
@@ -32,7 +39,7 @@
 @property (nonatomic, assign) BOOL cinemaFullscreenActive;
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) CGFloat splitRatio;       // 0.25 .. 0.75
-@property (nonatomic, assign) CGRect carContentFrame;   // exact CarPlay area excluding Dock
+@property (nonatomic, assign) CGRect carContentFrame;   // exact CarPlay area excluding native CarPlay Dock
 @property (nonatomic, assign) CGRect carFullBounds;     // full visible CarPlay area (used in Cinema Fullscreen)
 @property (nonatomic, assign) BOOL dockOnRight;
 
@@ -40,6 +47,8 @@
 @property (nonatomic, strong, readonly) CPSPaneController *rightPane;
 @property (nonatomic, strong, readonly) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readonly) CPSOnCarKeyboardView *keyboardView;
+@property (nonatomic, strong, readonly) CPSCustomDockView *dockView;
+@property (nonatomic, strong, readonly) CPSTrafficHUDView *trafficHUDView;
 
 - (instancetype)initWithDisplayConfiguration:(id)displayConfiguration
                            debugOnMainScreen:(BOOL)debugOnMainScreen;
@@ -49,6 +58,7 @@
 - (void)updateCarPlayMetricsContentFrame:(CGRect)contentFrame
                               fullBounds:(CGRect)fullBounds
                                dockRight:(BOOL)dockRight;
+- (void)reloadDockAndHUDFromPreferences;
 - (void)relayoutAnimated:(BOOL)animated;
 
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target;

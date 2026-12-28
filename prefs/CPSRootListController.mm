@@ -1,5 +1,6 @@
 #import "CPSRootListController.h"
 #import "CPSLogProbeViewerController.h"
+#import "CPSDockAppPickerController.h"
 #import "CPSCommon.h"
 #import "CPSPreferences.h"
 #import <Preferences/PSSpecifier.h>
@@ -78,7 +79,7 @@ extern char **environ;
 
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(86.0, 40.0, card.bounds.size.width - 100.0, 36.0)];
     sub.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    sub.text = @"iPhone 11 / 11 Pro Max • iOS 26.0.1\nDopamine 3.0 Rootless (OLED & @3x)";
+    sub.text = @"iPhone 11 / 11 Pro Max • iOS 26.0.1\nDopamine 3.0 Rootless (Dock 4 vị trí & HUD)";
     sub.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     sub.numberOfLines = 2;
@@ -109,6 +110,22 @@ extern char **environ;
 
 #pragma mark - Quick Actions
 
+- (void)openDockAppPicker {
+    CPSDockAppPickerController *vc = [[CPSDockAppPickerController alloc] init];
+    if (self.navigationController) {
+        [self.navigationController pushViewController:vc animated:YES];
+    } else {
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        [self presentViewController:nav animated:YES completion:nil];
+    }
+}
+
+- (void)testTrafficHUDDemo {
+    notify_post(kCPSDarwinHUDTestDemo);
+    [self showToastTitle:@"Mô phỏng HUD giao thông"
+                 message:@"Đã kích hoạt xem thử viên thuốc HUD trong mờ (QCVN 60 + Cam phạt nguội / Cam đèn đỏ) trong 10 giây."];
+}
+
 - (void)toggleDeskSimulator {
     notify_post(kCPSDarwinDebugToggle);
     [self showToastTitle:@"Giả lập CarPlay" message:@"Đã gửi lệnh Bật/Tắt màn Giả lập CarPlay trên SpringBoard."];
@@ -116,7 +133,7 @@ extern char **environ;
 
 - (void)killBackgroundMapsNow {
     notify_post(kCPSDarwinKillMaps);
-    [self showToastTitle:@"Zero Idle Drain" message:@"Đã gửi lệnh tắt hẳn các app bản đồ chạy ngầm."];
+    [self showToastTitle:@"Zero Idle Drain" message:@"Đã gửi lệnh tắt hẳn các app bản đồ chạy ngầm (trừ app nguồn HUD)."];
 }
 
 - (void)triggerRuntimeProbeNow {

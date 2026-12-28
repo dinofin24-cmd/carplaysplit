@@ -31,12 +31,24 @@
 @property (nonatomic, assign) BOOL onCarKeyboardEnabled;             // YES (touch keyboard on car screen)
 @property (nonatomic, assign) BOOL cinemaFullscreenEnabled;          // YES (1-screen Full-Screen + ← Return button)
 
+// Customizable 4-Position Dock (Default: Left vertical)
+@property (nonatomic, assign) BOOL dockEnabled;                        // YES
+@property (nonatomic, assign) CPSDockPosition dockPosition;            // CPSDockPositionLeft
+@property (nonatomic, copy) NSArray<NSString *> *dockBundleIDs;        // 4 user-chosen pinned apps
+
+// Glass-Pill Traffic Alert HUD (Vietmap LIVE / GOFA / Waze)
+@property (nonatomic, assign) BOOL hudEnabled;                         // YES (synced with speedBubbleEnabled)
+@property (nonatomic, assign) CPSHUDSource hudSource;                  // CPSHUDSourceAuto
+@property (nonatomic, assign) CGFloat hudPosX;                         // 0.0 .. 1.0 (default 0.50)
+@property (nonatomic, assign) CGFloat hudPosY;                         // 0.0 .. 1.0 (default 0.08)
+@property (nonatomic, assign) BOOL hudDebugLogEnabled;                 // NO (diagnostic log for Vietmap/GOFA/Waze)
+
 // Optional (Default OFF to save RAM/battery on 4GB A13)
-@property (nonatomic, assign) BOOL youtubeIPad2ColEnabled;           // NO (default OFF)
-@property (nonatomic, assign) BOOL speedBubbleEnabled;               // NO (default OFF)
+@property (nonatomic, assign) BOOL youtubeIPad2ColEnabled;             // NO (default OFF)
+@property (nonatomic, assign) BOOL speedBubbleEnabled;                 // Alias for hudEnabled
 
 // Testing & Diagnostics
-@property (nonatomic, assign) BOOL debugOnMainScreen;                // NO (Desk Simulator)
-@property (nonatomic, copy) NSArray<NSString *> *excludedBundleIDs;  // DRM apps (Netflix/AppleTV+/Disney+)
+@property (nonatomic, assign) BOOL debugOnMainScreen;                  // NO (Desk Simulator)
+@property (nonatomic, copy) NSArray<NSString *> *excludedBundleIDs;    // DRM apps (Netflix/AppleTV+/Disney+)
 
 @end

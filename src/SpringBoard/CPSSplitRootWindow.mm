@@ -1,5 +1,6 @@
 #import "CPSSplitRootWindow.h"
 #import "CPSDisplayHelper.h"
+#import "CPSPreferences.h"
 #import "CPSLogger.h"
 
 static const CGFloat kCPSDividerWidth = 14.0;
@@ -77,6 +78,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong, readwrite) CPSPaneController *rightPane;
 @property (nonatomic, strong, readwrite) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readwrite) CPSOnCarKeyboardView *keyboardView;
+@property (nonatomic, strong, readwrite) CPSCustomDockView *dockView;
+@property (nonatomic, strong, readwrite) CPSTrafficHUDView *trafficHUDView;
 
 @property (nonatomic, strong) CPSPassthroughCanvas *canvasView;
 @property (nonatomic, strong) UIView *dividerView;
@@ -261,7 +264,17 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _appPickerView.alpha = 0.0;
     [_canvasView addSubview:_appPickerView];
 
-    // Floating Pill Trigger
+    // Customizable 4-Position Dock (Default: Left vertical)
+    _dockView = [[CPSCustomDockView alloc] initWithFrame:CGRectZero];
+    _dockView.delegate = self;
+    [_canvasView addSubview:_dockView];
+
+    // Glass-Pill Traffic Alert HUD (Visible on both CarPlay Home & Split screens)
+    _trafficHUDView = [[CPSTrafficHUDView alloc] initWithFrame:CGRectZero];
+    _trafficHUDView.delegate = self;
+    [_canvasView addSubview:_trafficHUDView];
+
+    // Floating Pill Trigger (used as fallback when Custom Dock is disabled)
     _floatingPill = [UIButton buttonWithType:UIButtonTypeSystem];
     _floatingPill.backgroundColor = [UIColor colorWithRed:0.06 green:0.12 blue:0.18 alpha:0.90];
     _floatingPill.layer.cornerRadius = 16.0;
@@ -276,6 +289,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     CGRect b = _canvasView.bounds;
     _floatingPill.frame = CGRectMake(MAX(8.0, (b.size.width - 38.0) / 2.0), MAX(8.0, b.size.height - 40.0), 38.0, 32.0);
     [_canvasView addSubview:_floatingPill];
+
+    [self reloadDockAndHUDFromPreferences];
 }
 
 #pragma mark - Pass-Through Touch
@@ -283,6 +298,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (BOOL)shouldInterceptPoint:(CGPoint)pt {
     if (self.pickerVisible) return YES;
     if (self.keyboardVisible && CGRectContainsPoint(self.keyboardView.frame, pt)) return YES;
+    if (!self.dockView.hidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
+    if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
     if (!self.floatingPill.hidden && CGRectContainsPoint(CGRectInset(self.floatingPill.frame, -6.0, -6.0), pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
 
@@ -317,20 +334,81 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self relayoutAnimated:NO];
 }
 
+- (void)reloadDockAndHUDFromPreferences {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    self.dockView.dockPosition = prefs.dockPosition;
+    [self.dockView reloadPinnedAppsFromPreferences];
+    [self.dockView refreshClockAndThermal];
+    self.trafficHUDView.configuredSource = prefs.hudSource;
+    [self relayoutAnimated:NO];
+}
+
+- (CGRect)usableRectForFullBounds:(CGRect)full dockFrameOut:(CGRect *)dockFrameOut {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
+    if (!showDock) {
+        if (dockFrameOut) *dockFrameOut = CGRectZero;
+        return CGRectIsEmpty(self.carContentFrame) ? full : self.carContentFrame;
+    }
+
+    CPSDockPosition pos = prefs.dockPosition;
+    CGFloat thick = [CPSCustomDockView preferredThicknessForPosition:pos containerBounds:full];
+    CGFloat pad = 2.0;
+    CGRect df = CGRectZero;
+    CGRect usable = full;
+
+    switch (pos) {
+        case CPSDockPositionLeft:
+            df = CGRectMake(full.origin.x + pad, full.origin.y + pad, thick, MAX(40.0, full.size.height - pad * 2.0));
+            usable = CGRectMake(CGRectGetMaxX(df) + pad, full.origin.y,
+                                MAX(120.0, full.size.width - thick - pad * 2.0), full.size.height);
+            break;
+        case CPSDockPositionRight:
+            df = CGRectMake(CGRectGetMaxX(full) - thick - pad, full.origin.y + pad, thick, MAX(40.0, full.size.height - pad * 2.0));
+            usable = CGRectMake(full.origin.x, full.origin.y,
+                                MAX(120.0, full.size.width - thick - pad * 2.0), full.size.height);
+            break;
+        case CPSDockPositionTop:
+            df = CGRectMake(full.origin.x + pad, full.origin.y + pad, MAX(120.0, full.size.width - pad * 2.0), thick);
+            usable = CGRectMake(full.origin.x, CGRectGetMaxY(df) + pad,
+                                full.size.width, MAX(100.0, full.size.height - thick - pad * 2.0));
+            break;
+        case CPSDockPositionBottom:
+            df = CGRectMake(full.origin.x + pad, CGRectGetMaxY(full) - thick - pad, MAX(120.0, full.size.width - pad * 2.0), thick);
+            usable = CGRectMake(full.origin.x, full.origin.y,
+                                full.size.width, MAX(100.0, full.size.height - thick - pad * 2.0));
+            break;
+    }
+
+    if (dockFrameOut) *dockFrameOut = df;
+    return usable;
+}
+
 - (void)relayoutAnimated:(BOOL)animated {
     void (^apply)(void) = ^{
-        CGRect usable = CGRectIsEmpty(self.carContentFrame) ? self.canvasView.bounds : self.carContentFrame;
+        CPSPreferences *prefs = [CPSPreferences sharedInstance];
         CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
+        CGRect dockF = CGRectZero;
+        CGRect usable = [self usableRectForFullBounds:full dockFrameOut:&dockF];
+
+        BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
+        self.dockView.hidden = !showDock;
+        if (showDock) {
+            self.dockView.dockPosition = prefs.dockPosition;
+            self.dockView.frame = dockF;
+        }
 
         self.leftPane.showCinemaFullButton = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.showCinemaFullButton = NO;
+
+        BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
 
         if (self.layoutMode == CPSLayoutModeOff) {
             self.leftPane.view.hidden = YES;
             self.rightPane.view.hidden = YES;
             self.dividerView.hidden = YES;
             self.cinemaBar.hidden = YES;
-            self.floatingPill.hidden = NO;
+            self.floatingPill.hidden = !showFallbackPill;
         } else if (self.layoutMode == CPSLayoutModeSingle) {
             self.leftPane.view.hidden = NO;
             self.rightPane.view.hidden = YES;
@@ -344,7 +422,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
                 [self.cinemaBar layoutForBounds:full];
                 [self.canvasView bringSubviewToFront:self.cinemaBar];
             } else {
-                self.floatingPill.hidden = NO;
+                self.floatingPill.hidden = !showFallbackPill;
                 self.cinemaBar.hidden = YES;
                 [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                 [self.leftPane updateFrame:CGRectInset(usable, 2.0, 2.0)];
@@ -352,7 +430,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         } else if (self.layoutMode == CPSLayoutModeHybridLeftNative) {
             self.cinemaFullscreenActive = NO;
             self.cinemaBar.hidden = YES;
-            self.floatingPill.hidden = NO;
+            self.floatingPill.hidden = !showFallbackPill;
             self.leftPane.view.hidden = YES;
             self.rightPane.view.hidden = NO;
             self.dividerView.hidden = NO;
@@ -369,7 +447,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             // Dual Split
             self.cinemaFullscreenActive = NO;
             self.cinemaBar.hidden = YES;
-            self.floatingPill.hidden = NO;
+            self.floatingPill.hidden = !showFallbackPill;
             self.leftPane.view.hidden = NO;
             self.rightPane.view.hidden = NO;
             self.dividerView.hidden = NO;
@@ -387,7 +465,23 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.rightPane updateFrame:CGRectInset(rightF, 2.0, 2.0)];
         }
 
-        // Picker & Keyboard frames
+        // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
+        BOOL showHUD = prefs.hudEnabled;
+        self.trafficHUDView.hidden = !showHUD;
+        if (showHUD) {
+            self.trafficHUDView.configuredSource = prefs.hudSource;
+            CGSize hsz = [self.trafficHUDView preferredPillSizeForContainerBounds:full];
+            CGFloat cx = full.origin.x + full.size.width * prefs.hudPosX;
+            CGFloat cy = full.origin.y + full.size.height * prefs.hudPosY;
+            CGFloat halfW = hsz.width / 2.0;
+            CGFloat halfH = hsz.height / 2.0;
+            cx = MIN(MAX(cx, full.origin.x + halfW + 4.0), MAX(full.origin.x + halfW + 4.0, CGRectGetMaxX(full) - halfW - 4.0));
+            cy = MIN(MAX(cy, full.origin.y + halfH + 4.0), MAX(full.origin.y + halfH + 4.0, CGRectGetMaxY(full) - halfH - 4.0));
+            self.trafficHUDView.bounds = CGRectMake(0, 0, hsz.width, hsz.height);
+            self.trafficHUDView.center = CGPointMake(cx, cy);
+        }
+
+        // Picker & Keyboard frames inside usable area
         CGFloat pInset = self.isDebugMainScreen ? 6.0 : 14.0;
         self.appPickerView.frame = CGRectInset(usable, pInset, pInset);
         CGFloat kbH = MIN(usable.size.height * 0.56, 210.0);
@@ -396,11 +490,18 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
                                              MAX(200.0, usable.size.width - 16.0),
                                              kbH);
 
-        // Keep floating pill in visible bounds
+        // Keep floating pill in visible bounds (fallback when Dock is disabled)
         CGRect pf = self.floatingPill.frame;
         pf.origin.x = MIN(MAX(pf.origin.x, usable.origin.x + 4.0), MAX(usable.origin.x + 4.0, CGRectGetMaxX(usable) - pf.size.width - 4.0));
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
+
+        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Picker/Keyboard
+        if (showDock) [self.canvasView bringSubviewToFront:self.dockView];
+        if (showHUD) [self.canvasView bringSubviewToFront:self.trafficHUDView];
+        if (showFallbackPill) [self.canvasView bringSubviewToFront:self.floatingPill];
+        if (self.pickerVisible) [self.canvasView bringSubviewToFront:self.appPickerView];
+        if (self.keyboardVisible) [self.canvasView bringSubviewToFront:self.keyboardView];
     };
 
     if (animated) {
@@ -420,6 +521,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)hideAndDestroy {
     [self hideKeyboard];
+    [self.dockView stopTimers];
+    [self.trafficHUDView stopTimers];
     [self.leftPane teardown];
     [self.rightPane teardown];
     self.nativeWindow.hidden = YES;
@@ -447,7 +550,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.pickerVisible = YES;
     self.appPickerView.hidden = NO;
     [self.canvasView bringSubviewToFront:self.appPickerView];
-    [self.canvasView bringSubviewToFront:self.floatingPill];
+    if (!self.floatingPill.hidden) [self.canvasView bringSubviewToFront:self.floatingPill];
     [UIView animateWithDuration:0.18 animations:^{ self.appPickerView.alpha = 1.0; }];
 }
 
@@ -513,7 +616,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)handleDividerPan:(UIPanGestureRecognizer *)pan {
-    CGRect usable = CGRectIsEmpty(self.carContentFrame) ? self.canvasView.bounds : self.carContentFrame;
+    CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
+    CGRect usable = [self usableRectForFullBounds:full dockFrameOut:NULL];
     if (usable.size.width <= 1.0) return;
 
     CGPoint loc = [pan locationInView:self.canvasView];
@@ -576,6 +680,50 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)appPickerDidRequestClose:(CPSAppPickerView *)picker {
     [self dismissAppPicker];
+}
+
+#pragma mark - CPSCustomDockViewDelegate
+
+- (void)dockView:(CPSCustomDockView *)dock didTapAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    if (self.pickerVisible) [self dismissAppPicker];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didTapDockAppBundleID:displayName:)]) {
+        [self.delegate splitRootWindow:self didTapDockAppBundleID:bundleID displayName:displayName];
+    }
+}
+
+- (void)dockView:(CPSCustomDockView *)dock didLongPressAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    if (self.pickerVisible) [self dismissAppPicker];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didLongPressDockAppBundleID:displayName:)]) {
+        [self.delegate splitRootWindow:self didLongPressDockAppBundleID:bundleID displayName:displayName];
+    }
+}
+
+- (void)dockViewDidTapHome:(CPSCustomDockView *)dock {
+    if (self.pickerVisible) {
+        [self dismissAppPicker];
+        return;
+    }
+    if ([self.delegate respondsToSelector:@selector(splitRootWindowDidTapDockHome:)]) {
+        [self.delegate splitRootWindowDidTapDockHome:self];
+    }
+}
+
+- (void)dockViewDidLongPressHome:(CPSCustomDockView *)dock {
+    [self handlePillTap];
+}
+
+#pragma mark - CPSTrafficHUDViewDelegate
+
+- (void)trafficHUDView:(CPSTrafficHUDView *)hud didMoveToNormalizedPoint:(CGPoint)normCenter {
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didMoveHUDToNormalizedPoint:)]) {
+        [self.delegate splitRootWindow:self didMoveHUDToNormalizedPoint:normCenter];
+    }
+}
+
+- (void)trafficHUDViewDidRequestCycleSource:(CPSTrafficHUDView *)hud {
+    if ([self.delegate respondsToSelector:@selector(splitRootWindowDidRequestCycleHUDSource:)]) {
+        [self.delegate splitRootWindowDidRequestCycleHUDSource:self];
+    }
 }
 
 @end

@@ -11,7 +11,7 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.2.2"
+#define kCPSVersionString @"0.3.0"
 
 // ============================================================================
 // Rootless-safe Paths & Localhost UDP Ports
@@ -32,6 +32,7 @@
 #define kCPSDarwinDebugOff        "com.carplaysplit.debug.off"
 #define kCPSDarwinRuntimeProbe    "com.carplaysplit.runtime.probe"
 #define kCPSDarwinKillMaps        "com.carplaysplit.maps.kill"
+#define kCPSDarwinHUDTestDemo     "com.carplaysplit.hud.demo"
 #define kCPSDarwinYTiPadState     "com.carplaysplit.yt.ipad"
 #define kCPSDarwinYTiPadSize      "com.carplaysplit.yt.ipad.size"
 #define kCPSDarwinCarPlayActive   "com.carplaysplit.carplay.active"
@@ -41,7 +42,7 @@
 // ============================================================================
 
 typedef NS_ENUM(NSInteger, CPSLayoutMode) {
-    CPSLayoutModeOff = 0,               // Floating pill only; full pass-through to native CarPlay
+    CPSLayoutModeOff = 0,               // Floating controls / HUD only; pass-through to native CarPlay
     CPSLayoutModeSingle = 1,            // Single Phone App (with optional Cinema Full-Screen)
     CPSLayoutModeDualSplit = 2,         // Dual Split: Phone App Left + Phone App Right
     CPSLayoutModeHybridLeftNative = 3   // Hybrid Split: Native CarPlay Left (pass-through) + Phone App Right
@@ -61,6 +62,20 @@ typedef NS_ENUM(NSInteger, CPSCinemaZoomMode) {
     CPSCinemaZoomFit100 = 0,
     CPSCinemaZoomFill115 = 1,
     CPSCinemaZoomUltra128 = 2
+};
+
+typedef NS_ENUM(NSInteger, CPSDockPosition) {
+    CPSDockPositionLeft = 0,            // Default: Vertical Dock on Left edge
+    CPSDockPositionRight = 1,           // Vertical Dock on Right edge
+    CPSDockPositionTop = 2,             // Horizontal Dock on Top edge
+    CPSDockPositionBottom = 3           // Horizontal Dock on Bottom edge
+};
+
+typedef NS_ENUM(NSInteger, CPSHUDSource) {
+    CPSHUDSourceAuto = 0,               // Auto-detect Vietmap LIVE / GOFA / Waze
+    CPSHUDSourceVietmap = 1,            // Vietmap LIVE
+    CPSHUDSourceGOFA = 2,               // GOFA
+    CPSHUDSourceWaze = 3                // Waze
 };
 
 // ============================================================================
@@ -191,6 +206,8 @@ static inline BOOL CPSIsNavigationBundleID(NSString *bid) {
             [low isEqualToString:@"com.apple.maps"] ||
             [low containsString:@"waze"] ||
             [low containsString:@"vietmap"] ||
+            [low containsString:@"gofa"] ||
+            [low containsString:@"aimap"] ||
             [low containsString:@"navitel"] ||
             [low containsString:@"sygic"] ||
             [low containsString:@"here.mobility"]);
@@ -209,5 +226,40 @@ static inline BOOL CPSIsMediaBundleID(NSString *bid) {
             [low containsString:@"senplayer"] ||
             [low containsString:@"twitch"] ||
             [low containsString:@"tiktok"] ||
+            [low containsString:@"ugc.ame"] ||
+            [low isEqualToString:@"com.apple.music"] ||
             [low containsString:@"safari"]);
+}
+
+static inline BOOL CPSMatchesHUDSource(NSString *bid, CPSHUDSource source) {
+    if (!bid.length) return NO;
+    NSString *low = bid.lowercaseString;
+    BOOL isVM = [low containsString:@"vietmap"];
+    BOOL isGF = [low containsString:@"gofa"];
+    BOOL isWZ = [low containsString:@"waze"];
+    switch (source) {
+        case CPSHUDSourceVietmap: return isVM;
+        case CPSHUDSourceGOFA:    return isGF;
+        case CPSHUDSourceWaze:    return isWZ;
+        case CPSHUDSourceAuto:    return (isVM || isGF || isWZ);
+    }
+    return NO;
+}
+
+static inline NSString *CPSShortHUDSourceTag(NSString *bid) {
+    NSString *low = bid.lowercaseString ?: @"";
+    if ([low containsString:@"vietmap"]) return @"VM";
+    if ([low containsString:@"gofa"])    return @"GF";
+    if ([low containsString:@"waze"])    return @"WZ";
+    return @"GPS";
+}
+
+static inline NSString *CPSHUDSourceDisplayName(CPSHUDSource source) {
+    switch (source) {
+        case CPSHUDSourceVietmap: return @"Vietmap LIVE";
+        case CPSHUDSourceGOFA:    return @"GOFA";
+        case CPSHUDSourceWaze:    return @"Waze";
+        case CPSHUDSourceAuto:    return @"Tự động (VM/GF/WZ)";
+    }
+    return @"Tự động";
 }

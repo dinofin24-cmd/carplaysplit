@@ -10,6 +10,7 @@ CarPlaySplitSB_FILES = \
 	src/Common/CPSLogger.mm \
 	src/Common/CPSPreferences.mm \
 	src/Common/CPSRuntimeInspector.mm \
+	src/Common/CPSLunarCalendar.mm \
 	src/SpringBoard/CPSIPCBridge.mm \
 	src/SpringBoard/CPSDisplayHelper.mm \
 	src/SpringBoard/CPSSceneHost.mm \
@@ -17,6 +18,8 @@ CarPlaySplitSB_FILES = \
 	src/SpringBoard/CPSCinemaControlBarView.mm \
 	src/SpringBoard/CPSOnCarKeyboardView.mm \
 	src/SpringBoard/CPSAppPickerView.mm \
+	src/SpringBoard/CPSCustomDockView.mm \
+	src/SpringBoard/CPSTrafficHUDView.mm \
 	src/SpringBoard/CPSSplitRootWindow.mm \
 	src/SpringBoard/CPSSplitManager.mm \
 	src/SpringBoard/CarPlaySplitSB.x
@@ -36,7 +39,7 @@ CarPlaySplitClient_FILES = \
 	src/Common/CPSPreferences.mm \
 	src/Client/CarPlaySplitClient.x
 CarPlaySplitClient_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common
-CarPlaySplitClient_FRAMEWORKS = Foundation UIKit AVFoundation CoreMedia MediaPlayer CoreLocation QuartzCore
+CarPlaySplitClient_FRAMEWORKS = Foundation UIKit AVFoundation CoreMedia MediaPlayer CoreLocation QuartzCore UserNotifications
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

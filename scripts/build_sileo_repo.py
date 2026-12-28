@@ -63,14 +63,12 @@ def write_depictions(out_dir: str, main_ver: str, probe_ver: str):
                         "class": "DepictionMarkdownView",
                         "markdown": (
                             "**CarPlaySplit** là tweak chia đôi màn hình CarPlay tối ưu riêng cho **iPhone 11 / 11 Pro Max (A13 · 4GB RAM · OLED @3x)** chạy **iOS 26.0.1 · Dopamine 3.0 Rootless**.\n\n"
-                            "### Các tính năng đã tinh gọn & tối ưu:\n"
-                            "- **Hybrid Split + Dual Split:** Giữ bản đồ CarPlay gốc bên Trái + mở App iPhone bên Phải (nhẹ RAM nhất), hoặc chia đôi 2 App iPhone (`40:60`, `50:50`, `60:40`, `70:30`, kéo vạch giữa, chạm đúp đổi bên).\n"
-                            "- **Tối ưu GPU `@3x` & 4GB RAM:** Khóa trần `logicalH <= 680pt`, giới hạn **24 FPS Bản đồ / 30 FPS Media**, tự đóng băng Bản đồ chạy ẩn (**0 FPS + 0% GPS**).\n"
-                            "- **Bảo vệ màn OLED 11 Pro Max:** Khóa màn hình đen 0 mW vẫn chạy GPU mượt (`BKSDisplayServicesSetScreenBlanked(0)` sau 1.2s tắt đèn nền), tự giảm độ sáng sau 15s.\n"
-                            "- **Âm thanh giữ nút vô-lăng:** Chỉ trộn âm (`Mix + Duck`) trên App Bản đồ để nút Next/Prev/Play-Pause trên vô-lăng hoạt động zin.\n"
-                            "- **Fix CarPlay không dây & Camera 360°/lùi:** Gỡ khóa `isCaptured`/AirPlay và tự phát tiếp media sau camera.\n"
-                            "- **Cinema 1 màn Full-Screen** kèm nút `← Trở về` + **Bàn phím cảm ứng trên màn xe**.\n"
-                            "- **Trang Cài đặt & Copy Báo cáo iOS 26 không cần PC:** Vào *Cài đặt → CarPlaySplit* (hoặc *Cài đặt → Cài đặt chung → CarPlaySplit*)."
+                            "### Các tính năng nổi bật (v0.3.0):\n"
+                            "- **Thanh Dock tùy biến 4 vị trí (Trái [mặc định] / Phải / Trên / Dưới):** Giờ 24h, ngày dương + **Lịch Âm Việt Nam (UTC+7)**, biểu tượng nhiệt độ iPhone (`Mát / Ấm / Nóng`), chọn trực quan **4 App ghim** và nút **Home**.\n"
+                            "- **HUD Cảnh báo giao thông dạng Viên thuốc kính mờ:** Chọn nguồn **Vietmap LIVE / GOFA / Waze / Tự động**, hiện xuyên suốt cả Màn hình chính CarPlay lẫn Màn hình chia đôi, kéo thả tự do, biển tròn QCVN & nháy đỏ khi vượt tốc độ.\n"
+                            "- **Hybrid Split + Dual Split:** Giữ bản đồ CarPlay gốc bên Trái + mở App iPhone bên Phải, hoặc chia đôi 2 App iPhone (`40:60`, `50:50`, `60:40`, `70:30`, kéo vạch giữa, chạm đúp đổi bên).\n"
+                            "- **Tối ưu GPU `@3x`, 4GB RAM & màn OLED:** Khóa trần `logicalH <= 680pt`, giới hạn **24/30 FPS**, khóa màn hình đen 0 mW vẫn chạy GPU mượt (`BKSDisplayServicesSetScreenBlanked(0)`).\n"
+                            "- **Âm thanh giữ nút vô-lăng, Fix CarPlay không dây, Cinema 1 màn & Bàn phím cảm ứng trên màn xe.**"
                         ),
                     },
                     {"class": "DepictionSeparatorView"},

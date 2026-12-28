@@ -9,6 +9,7 @@ BUNDLE_NAME = CarPlaySplitPrefs
 CarPlaySplitPrefs_FILES = \
 	CPSRootListController.mm \
 	CPSLogProbeViewerController.mm \
+	CPSDockAppPickerController.mm \
 	../src/Common/CPSPreferences.mm \
 	../src/Common/CPSLogger.mm \
 	../src/Common/CPSRuntimeInspector.mm

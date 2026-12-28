@@ -112,7 +112,7 @@ static CGRect CPSParseRectString(NSString *s) {
             ? [self.delegate ipcBridgeShouldFreezeNavBundleID:bid] : NO;
 
         NSString *reply = [NSString stringWithFormat:
-            @"PREFS!|enabled=%d|hosted=%d|freezeMap=%d|audioMix=%d|wirelessFix=%d|fpsCap=%d|ytIPad=%d|onCarKB=%d",
+            @"PREFS!|enabled=%d|hosted=%d|freezeMap=%d|audioMix=%d|wirelessFix=%d|fpsCap=%d|ytIPad=%d|onCarKB=%d|hudOn=%d|hudSrc=%ld|hudDbg=%d",
             prefs.enabled ? 1 : 0,
             hosted ? 1 : 0,
             freezeMap ? 1 : 0,
@@ -120,7 +120,10 @@ static CGRect CPSParseRectString(NSString *s) {
             prefs.wirelessAndCameraFixEnabled ? 1 : 0,
             prefs.gpu3xThermalCapEnabled ? 1 : 0,
             prefs.youtubeIPad2ColEnabled ? 1 : 0,
-            prefs.onCarKeyboardEnabled ? 1 : 0];
+            prefs.onCarKeyboardEnabled ? 1 : 0,
+            prefs.hudEnabled ? 1 : 0,
+            (long)prefs.hudSource,
+            prefs.hudDebugLogEnabled ? 1 : 0];
 
         NSData *rd = [reply dataUsingEncoding:NSUTF8StringEncoding];
         sendto(self.listenFD, rd.bytes, rd.length, MSG_DONTWAIT, (const struct sockaddr *)&sender, sizeof(sender));
@@ -208,6 +211,28 @@ static CGRect CPSParseRectString(NSString *s) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveMediaStateForBundleID:isPlaying:title:)]) {
                 [self.delegate ipcBridgeDidReceiveMediaStateForBundleID:bid isPlaying:playing title:title];
+            }
+        });
+        return;
+    }
+
+    if ([cmd isEqualToString:@"HUD_DATA"] && parts.count >= 6) {
+        NSString *bid = parts[1];
+        NSInteger speedKmh = [parts[2] integerValue];
+        NSInteger speedLimit = [parts[3] integerValue];
+        NSString *alertCode = parts[4];
+        NSInteger distM = [parts[5] integerValue];
+        NSString *alertTitle = (parts.count >= 7)
+            ? [[parts subarrayWithRange:NSMakeRange(6, parts.count - 6)] componentsJoinedByString:@"|"]
+            : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDDataFromBundleID:speedKmh:speedLimit:alertCode:distanceMeters:alertTitle:)]) {
+                [self.delegate ipcBridgeDidReceiveHUDDataFromBundleID:bid
+                                                             speedKmh:speedKmh
+                                                           speedLimit:speedLimit
+                                                            alertCode:alertCode
+                                                       distanceMeters:distM
+                                                           alertTitle:alertTitle];
             }
         });
         return;

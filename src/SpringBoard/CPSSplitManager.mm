@@ -16,6 +16,9 @@
 @property (nonatomic, strong) NSTimer *autoDimTimer;
 @property (nonatomic, assign) CGFloat savedBrightness;
 @property (nonatomic, assign) BOOL didAutoDim;
+@property (nonatomic, assign) CPSPaneSide lastFocusedSide;
+@property (nonatomic, assign) BOOL splitCollapsedToHome;
+@property (nonatomic, assign) CPSLayoutMode savedModeBeforeHome;
 @end
 
 @implementation CPSSplitManager
@@ -37,6 +40,8 @@
         _carPlayActiveToken = -1;
         _blankScreenToken = -1;
         _savedBrightness = -1.0;
+        _lastFocusedSide = CPSPaneSideRight;
+        _savedModeBeforeHome = CPSLayoutModeDualSplit;
     }
     return self;
 }
@@ -56,11 +61,12 @@
                                                object:nil];
 
     __weak typeof(self) weakSelf = self;
-    static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOn = 0, tokDbgOff = 0, tokKillMaps = 0;
+    static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOn = 0, tokDbgOff = 0, tokKillMaps = 0, tokHUDDemo = 0;
 
     notify_register_dispatch(kCPSDarwinPrefsChanged, &tokPrefs, dispatch_get_main_queue(), ^(__unused int t) {
         [[CPSPreferences sharedInstance] reload];
         [weakSelf handleCarPlayConnectionChanged];
+        [weakSelf.rootWindow reloadDockAndHUDFromPreferences];
         [weakSelf syncAllClientStates];
     });
     notify_register_dispatch(kCPSDarwinDebugToggle, &tokDbgToggle, dispatch_get_main_queue(), ^(__unused int t) {
@@ -74,6 +80,9 @@
     });
     notify_register_dispatch(kCPSDarwinKillMaps, &tokKillMaps, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf killBackgroundMapAppsNow];
+    });
+    notify_register_dispatch(kCPSDarwinHUDTestDemo, &tokHUDDemo, dispatch_get_main_queue(), ^(__unused int t) {
+        [weakSelf triggerHUDDemoPreview];
     });
 
     [self installOLEDPostLockGPUUnblankGuard];
@@ -307,6 +316,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)rebuildHostedSetAndSync {
+    NSSet<NSString *> *activeCopy = nil;
     @synchronized (self.hostedBundleIDs) {
         [self.hostedBundleIDs removeAllObjects];
         if (self.rootWindow && !self.rootWindow.leftPane.view.hidden && self.rootWindow.leftPane.bundleIdentifier.length) {
@@ -319,6 +329,12 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self.hostedBundleIDs addObject:rid];
             if (CPSIsNavigationBundleID(rid)) [self.usedNavBundlesThisSession addObject:rid];
         }
+        activeCopy = [self.hostedBundleIDs copy];
+    }
+
+    if (self.rootWindow) {
+        BOOL splitVis = (self.rootWindow.layoutMode != CPSLayoutModeOff);
+        [self.rootWindow.dockView updateActiveHostedBundleIDs:activeCopy splitVisible:splitVis];
     }
 
     BOOL hybrid = (self.rootWindow && self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative);
@@ -332,12 +348,24 @@ static float (*CPSGetBacklightFn(void))(void) {
     }
 }
 
+- (BOOL)isBundleIDProtectedAsHUDSource:(NSString *)bid {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    return (prefs.hudEnabled && CPSMatchesHUDSource(bid, prefs.hudSource));
+}
+
 - (void)syncAllClientStates {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSSet<NSString *> *activeSet = nil;
     @synchronized (self.hostedBundleIDs) {
         activeSet = [self.hostedBundleIDs copy];
     }
+
+    // Broadcast live Traffic HUD config to all running client apps so Vietmap LIVE / GOFA / Waze respond instantly
+    NSString *hudCfgCmd = [NSString stringWithFormat:@"HUD_CFG|%d|%ld|%d",
+                           prefs.hudEnabled ? 1 : 0,
+                           (long)prefs.hudSource,
+                           prefs.hudDebugLogEnabled ? 1 : 0];
+    [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:hudCfgCmd];
 
     // Update active panes
     for (NSString *bid in activeSet) {
@@ -346,21 +374,17 @@ static float (*CPSGetBacklightFn(void))(void) {
         [[CPSIPCBridge sharedInstance] sendCommand:(prefs.gpu3xThermalCapEnabled ? @"FPS_CAP|1" : @"FPS_CAP|0") toBundleID:bid];
     }
 
-    // Deep-Freeze occluded background navigation maps (0 FPS GPU + 0% GPS!)
+    // Deep-Freeze occluded background navigation maps (exempt active HUD source so alerts never stop!)
     NSMutableSet<NSString *> *navCandidates = [NSMutableSet setWithArray:@[
-        @"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps"
+        @"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", @"com.vietmap.live"
     ]];
     [navCandidates unionSet:self.usedNavBundlesThisSession];
 
-    BOOL freezeEnabled = prefs.deepMapFreezeEnabled && !prefs.speedBubbleEnabled;
     for (NSString *navBid in navCandidates) {
         if ([activeSet containsObject:navBid]) continue;
         [[CPSIPCBridge sharedInstance] sendCommand:@"CARPLAY_HOSTED|0" toBundleID:navBid];
-        if (freezeEnabled) {
-            [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|1" toBundleID:navBid];
-        } else {
-            [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|0" toBundleID:navBid];
-        }
+        BOOL shouldFreeze = prefs.deepMapFreezeEnabled && ![self isBundleIDProtectedAsHUDSource:navBid];
+        [[CPSIPCBridge sharedInstance] sendCommand:(shouldFreeze ? @"MAP_FREEZE|1" : @"MAP_FREEZE|0") toBundleID:navBid];
     }
 
     // Sync YouTube iPad 2-Column flag (only when enabled in Settings AND in 1-screen non-fullscreen mode)
@@ -392,6 +416,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     for (NSString *bid in targets) {
         if ([self isBundleIDHostedOnCarPlay:bid]) continue;
+        if ([self isBundleIDProtectedAsHUDSource:bid]) continue;
         if (phoneUnlocked && [bid isEqualToString:frontBid]) continue;
         [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|1" toBundleID:bid];
 
@@ -408,6 +433,20 @@ static float (*CPSGetBacklightFn(void))(void) {
     [self.usedNavBundlesThisSession removeAllObjects];
 }
 
+- (void)triggerHUDDemoPreview {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.hudEnabled) {
+        prefs.hudEnabled = YES;
+        [prefs save];
+    }
+    if (!self.rootWindow) {
+        [self setDebugMainScreenOverlay:YES];
+    }
+    [self.rootWindow reloadDockAndHUDFromPreferences];
+    [self.rootWindow.trafficHUDView runDemoPreview];
+    CPSLog(@"HUD", @"Triggered 10s Traffic Alert HUD demo preview (source=%@)", CPSHUDSourceDisplayName(prefs.hudSource));
+}
+
 - (void)releaseBundleIDBackToPhone:(NSString *)bundleID {
     if (!bundleID.length || !self.rootWindow) return;
     if ([self.rootWindow.leftPane.bundleIdentifier isEqualToString:bundleID]) {
@@ -419,6 +458,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)exitSplitWorkspace {
     if (!self.rootWindow) return;
+    self.splitCollapsedToHome = NO;
     if (self.rootWindow.isDebugMainScreen) {
         [self setDebugMainScreenOverlay:NO];
         return;
@@ -450,6 +490,7 @@ static float (*CPSGetBacklightFn(void))(void) {
     [window.leftPane teardown];
     [window.rightPane teardown];
 
+    self.splitCollapsedToHome = NO;
     window.layoutMode = CPSLayoutModeDualSplit;
     [window relayoutAnimated:NO];
     if (rID.length) [window.leftPane loadApplicationWithBundleID:rID displayName:rName];
@@ -462,6 +503,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             displayName:(NSString *)displayName
                  target:(CPSPickerTarget)target {
     if (!bundleID.length) return;
+    self.splitCollapsedToHome = NO;
 
     if ((target == CPSPickerTargetLeft) && [window.rightPane.bundleIdentifier isEqualToString:bundleID]) {
         [window.rightPane teardown];
@@ -477,6 +519,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:NO];
             [window.rightPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            self.lastFocusedSide = CPSPaneSideRight;
             break;
 
         case CPSPickerTargetFull:
@@ -485,6 +528,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             window.layoutMode = CPSLayoutModeSingle;
             [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            self.lastFocusedSide = CPSPaneSideLeft;
             break;
 
         case CPSPickerTargetLeft:
@@ -492,14 +536,15 @@ static float (*CPSGetBacklightFn(void))(void) {
             window.layoutMode = CPSLayoutModeDualSplit;
             [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            self.lastFocusedSide = CPSPaneSideLeft;
             break;
 
         case CPSPickerTargetRight:
             window.cinemaFullscreenActive = NO;
-            // Choosing "Ô Phải" ALWAYS keeps Dual Split so the Left pane stays visible with its "+ Chọn App Trái" button
             window.layoutMode = CPSLayoutModeDualSplit;
             [window relayoutAnimated:NO];
             [window.rightPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            self.lastFocusedSide = CPSPaneSideRight;
             break;
     }
 
@@ -529,12 +574,107 @@ static float (*CPSGetBacklightFn(void))(void) {
     [[CPSIPCBridge sharedInstance] sendCommand:cmd toBundleID:bundleID];
 }
 
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didTapDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    if (!bundleID.length) return;
+
+    // If split panes were collapsed to Home, restore them first
+    if (self.splitCollapsedToHome && window.layoutMode == CPSLayoutModeOff) {
+        self.splitCollapsedToHome = NO;
+        window.layoutMode = (self.savedModeBeforeHome != CPSLayoutModeOff) ? self.savedModeBeforeHome : CPSLayoutModeDualSplit;
+        [window relayoutAnimated:NO];
+    }
+
+    // If app is already hosted in Left or Right pane, focus it
+    if ([window.leftPane.bundleIdentifier isEqualToString:bundleID]) {
+        [window.leftPane.sceneHost setSceneFocused:YES];
+        self.lastFocusedSide = CPSPaneSideLeft;
+        [self rebuildHostedSetAndSync];
+        return;
+    }
+    if ([window.rightPane.bundleIdentifier isEqualToString:bundleID]) {
+        [window.rightPane.sceneHost setSceneFocused:YES];
+        self.lastFocusedSide = CPSPaneSideRight;
+        [self rebuildHostedSetAndSync];
+        return;
+    }
+
+    BOOL leftHas = (window.leftPane.bundleIdentifier.length > 0);
+    BOOL rightHas = (window.rightPane.bundleIdentifier.length > 0);
+
+    CPSPickerTarget target;
+    if (!leftHas) {
+        target = CPSPickerTargetLeft;
+    } else if (!rightHas) {
+        target = CPSPickerTargetRight;
+    } else {
+        // Both panes occupied: open into the opposite of last-focused pane so current active app stays visible
+        target = (self.lastFocusedSide == CPSPaneSideLeft) ? CPSPickerTargetRight : CPSPickerTargetLeft;
+    }
+    [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:target];
+}
+
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didLongPressDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    if (!bundleID.length) return;
+    // Long-press on a Dock app opens it directly into Full 1-Screen mode (or Right pane if already Full)
+    CPSPickerTarget target = (window.layoutMode == CPSLayoutModeSingle && [window.leftPane.bundleIdentifier isEqualToString:bundleID])
+        ? CPSPickerTargetRight : CPSPickerTargetFull;
+    [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:target];
+}
+
+- (void)splitRootWindowDidTapDockHome:(CPSSplitRootWindow *)window {
+    BOOL hasAnyPane = (window.leftPane.bundleIdentifier.length > 0 || window.rightPane.bundleIdentifier.length > 0);
+    if (window.layoutMode != CPSLayoutModeOff) {
+        // Collapse split panes to Home screen (keeping active apps alive for instant 1-tap restore)
+        self.savedModeBeforeHome = window.layoutMode;
+        self.splitCollapsedToHome = YES;
+        window.cinemaFullscreenActive = NO;
+        window.layoutMode = CPSLayoutModeOff;
+        [window relayoutAnimated:YES];
+        [self rebuildHostedSetAndSync];
+    } else if (self.splitCollapsedToHome && (hasAnyPane || window.isDebugMainScreen)) {
+        // Restore collapsed split panes immediately
+        self.splitCollapsedToHome = NO;
+        window.layoutMode = (self.savedModeBeforeHome != CPSLayoutModeOff) ? self.savedModeBeforeHome : CPSLayoutModeDualSplit;
+        [window relayoutAnimated:YES];
+        [self rebuildHostedSetAndSync];
+    } else {
+        // No apps loaded yet: open App Picker
+        CPSPickerTarget defTarget = window.isDebugMainScreen ? CPSPickerTargetLeft : CPSPickerTargetHybridRight;
+        [window presentAppPickerForTarget:defTarget];
+    }
+}
+
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didMoveHUDToNormalizedPoint:(CGPoint)normCenter {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    prefs.hudPosX = MIN(MAX(normCenter.x, 0.05), 0.95);
+    prefs.hudPosY = MIN(MAX(normCenter.y, 0.04), 0.94);
+    [prefs save];
+}
+
+- (void)splitRootWindowDidRequestCycleHUDSource:(CPSSplitRootWindow *)window {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    CPSHUDSource next = (CPSHUDSource)(((NSInteger)prefs.hudSource + 1) % 4);
+    prefs.hudSource = next;
+    [prefs save];
+
+    NSString *tag = @"HUD";
+    if (next == CPSHUDSourceVietmap) tag = @"VM";
+    else if (next == CPSHUDSourceGOFA) tag = @"GF";
+    else if (next == CPSHUDSourceWaze) tag = @"WZ";
+
+    [window.trafficHUDView showTemporaryNotice:[NSString stringWithFormat:@"Nguồn: %@", CPSHUDSourceDisplayName(next)]
+                                     sourceTag:tag];
+    [self syncAllClientStates];
+}
+
 #pragma mark - CPSPaneControllerDelegate
 
 - (void)paneControllerDidRequestClose:(CPSPaneController *)pane {
     NSString *closedBid = [pane.bundleIdentifier copy];
     [pane teardown];
-    if (closedBid.length && CPSIsNavigationBundleID(closedBid) && [CPSPreferences sharedInstance].deepMapFreezeEnabled) {
+    if (closedBid.length && CPSIsNavigationBundleID(closedBid) &&
+        [CPSPreferences sharedInstance].deepMapFreezeEnabled &&
+        ![self isBundleIDProtectedAsHUDSource:closedBid]) {
         [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|1" toBundleID:closedBid];
     }
 
@@ -542,7 +682,6 @@ static float (*CPSGetBacklightFn(void))(void) {
     BOOL rightHas = (self.rootWindow.rightPane.bundleIdentifier.length > 0);
 
     if (self.rootWindow.isDebugMainScreen) {
-        // In Desk Simulator, keep both panes visible so the closed side shows "+ Chọn App" instead of vanishing
         self.rootWindow.layoutMode = CPSLayoutModeDualSplit;
     } else if (!leftHas && !rightHas) {
         self.rootWindow.layoutMode = CPSLayoutModeOff;
@@ -572,6 +711,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)paneControllerDidReceiveFocus:(CPSPaneController *)pane {
+    self.lastFocusedSide = pane.side;
     CPSLog(@"FOCUS", @"Pane %ld focused (%@)", (long)pane.side, pane.bundleIdentifier ?: @"none");
 }
 
@@ -638,13 +778,33 @@ static float (*CPSGetBacklightFn(void))(void) {
     }
 }
 
+- (void)ipcBridgeDidReceiveHUDDataFromBundleID:(NSString *)bundleID
+                                      speedKmh:(NSInteger)speedKmh
+                                    speedLimit:(NSInteger)speedLimit
+                                     alertCode:(NSString *)alertCode
+                                distanceMeters:(NSInteger)distanceMeters
+                                    alertTitle:(NSString *)alertTitle {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.hudEnabled || !self.rootWindow) return;
+    if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
+
+    NSString *tag = CPSShortHUDSourceTag(bundleID);
+    [self.rootWindow.trafficHUDView updateSpeedKmh:speedKmh
+                                        speedLimit:speedLimit
+                                         alertCode:alertCode
+                                        alertTitle:alertTitle
+                                    distanceMeters:distanceMeters
+                                         sourceTag:tag];
+}
+
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID {
     return [self isBundleIDHostedOnCarPlay:bundleID];
 }
 
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID {
     if (!CPSIsNavigationBundleID(bundleID)) return NO;
-    if (![CPSPreferences sharedInstance].deepMapFreezeEnabled || [CPSPreferences sharedInstance].speedBubbleEnabled) return NO;
+    if (![CPSPreferences sharedInstance].deepMapFreezeEnabled) return NO;
+    if ([self isBundleIDProtectedAsHUDSource:bundleID]) return NO;
     return [self hasAnyHostedApp] && ![self isBundleIDHostedOnCarPlay:bundleID];
 }
 

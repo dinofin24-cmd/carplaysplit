@@ -89,6 +89,114 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>Thanh Dock Tùy Biến (4 Vị Trí · 24h · Âm/Dương · Nhiệt Độ)</string>
+			<key>footerText</key>
+			<string>Mặc định nằm dọc bên Trái. Gồm giờ 24h, ngày dương/âm lịch Việt Nam, trạng thái nhiệt iPhone (Mát / Ấm / Nóng), 4 app ghim và nút Home (chạm 1 lần thu gọn về Home, giữ để mở bảng chọn app).</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>dockEnabled</string>
+			<key>label</key>
+			<string>Hiển thị Thanh Dock CarPlaySplit</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>key</key>
+			<string>dockPosition</string>
+			<key>validTitles</key>
+			<array>
+				<string>Trái</string>
+				<string>Phải</string>
+				<string>Trên</string>
+				<string>Dưới</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Chọn 4 ứng dụng trên thanh Dock...</string>
+			<key>action</key>
+			<string>openDockAppPicker</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>HUD Cảnh Báo Giao Thông (Viên Thuốc Trong Mờ)</string>
+			<key>footerText</key>
+			<string>Hiển thị dạng viên thuốc kính mờ trên cả Màn hình chính CarPlay và Màn hình chia đôi. Kéo thả tự do để đổi vị trí, chạm 1 lần để thu gọn, giữ 0.5s trên viên thuốc để đổi nhanh nguồn cảnh báo.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>key</key>
+			<string>hudEnabled</string>
+			<key>label</key>
+			<string>Bật HUD cảnh báo giao thông</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>key</key>
+			<string>hudSource</string>
+			<key>validTitles</key>
+			<array>
+				<string>Tự động</string>
+				<string>Vietmap</string>
+				<string>GOFA</string>
+				<string>Waze</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>key</key>
+			<string>hudDebugLogEnabled</string>
+			<key>label</key>
+			<string>Ghi log chẩn đoán nguồn HUD (Vietmap/GOFA/Waze)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Thử mô phỏng cảnh báo HUD ngay</string>
+			<key>action</key>
+			<string>testTrafficHUDDemo</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>Tối Ưu Pin, Nhiệt &amp; Màn OLED (11 Pro Max @3x · 4GB RAM)</string>
 			<key>footerText</key>
 			<string>Khóa trần độ phân giải logic (≤ 680pt) và 24/30 FPS giúp giảm ~48% VRAM Metal trên màn hình @3x. Mở khóa GPU sau khi đèn nền OLED tắt đen giúp chống lưu ảnh (burn-in) và tiết kiệm pin tối đa.</string>
@@ -111,7 +219,7 @@
 			<key>key</key>
 			<string>deepMapFreezeEnabled</string>
 			<key>label</key>
-			<string>Đóng băng Bản đồ chạy ẩn (0 FPS + 0% GPS)</string>
+			<string>Đóng băng Bản đồ chạy ẩn (trừ app nguồn HUD)</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -179,16 +287,6 @@
 			<string>youtubeIPad2ColEnabled</string>
 			<key>label</key>
 			<string>YouTube 2 cột kiểu iPad (1 màn — Tốn RAM hơn)</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>key</key>
-			<string>speedBubbleEnabled</string>
-			<key>label</key>
-			<string>Bong bóng tốc độ nổi (Mặc định Tắt cho mát máy)</string>
 		</dict>
 
 		<dict>
