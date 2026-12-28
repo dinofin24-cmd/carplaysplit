@@ -115,16 +115,15 @@
                                                                  rows:@[dockOnRow, dockPosRow, dockAppsRow]];
 
     // Section 3: Xem trước nhanh
-    CPSSettingRow *simRow = [CPSSettingRow actionRow:@"Bật / Tắt Giả lập CarPlay ngay trên iPhone"
+    CPSSettingRow *simRow = [CPSSettingRow actionRow:@"Bật Giả lập CarPlay (Ngang Toàn Màn Hình)"
                                               symbol:@"car.fill"
                                               accent:CPSOLEDEmerald()
                                                onTap:^{
         notify_post(kCPSDarwinDebugToggle);
-        CPSShowOLEDToast(weakSelf, @"Giả lập CarPlay", @"Đã gửi lệnh Bật / Tắt khung Giả lập CarPlay trên màn hình iPhone.");
     }];
 
     CPSSettingSection *simSec = [CPSSettingSection sectionWithHeader:@"XEM TRƯỚC TẠI BÀN"
-                                                              footer:@"Bật khung giả lập để kiểm tra ngay bố cục chia đôi, vị trí Dock và nút đổi app mà chưa cần ra xe."
+                                                              footer:@"Chỉ nút này mới có quyền mở cửa sổ Giả lập CarPlay dạng iPhone nằm ngang toàn màn hình. Bấm nút ✕ đỏ ở góc trên bên phải để tắt."
                                                                 rows:@[simRow]];
 
     (void)prefs;
@@ -298,11 +297,11 @@
                                                 onTap:^{
         notify_post(kCPSDarwinHUDTestDemo);
         CPSShowOLEDToast(weakSelf, @"Mô phỏng HUD giao thông",
-                         @"Đã kích hoạt 11 giây xem trước viên thuốc HUD kính mờ viền xanh + thanh làn R411 theo đúng các biển bạn đang bật.");
+                         @"Đã gửi lệnh chạy thử HUD 11 giây. Lưu ý: chỉ hiển thị khi xe đang cắm CarPlay hoặc bạn đã bấm bật 'Giả lập CarPlay' ở tab Màn hình.");
     }];
 
     CPSSettingSection *demoSec = [CPSSettingSection sectionWithHeader:@"KIỂM THỬ TRỰC TIẾP"
-                                                               footer:@"Tự bật khung giả lập nếu chưa mở và chạy luân phiên các biển tốc độ, camera phạt nguội, cấm vượt, đường sắt..."
+                                                               footer:@"Chạy luân phiên các biển tốc độ, camera phạt nguội, cấm vượt, đường sắt... trên màn CarPlay hoặc cửa sổ Giả lập đang mở (không tự bật Giả lập)."
                                                                  rows:@[demoRow]];
 
     self.sections = @[srcSec, custSec, demoSec];

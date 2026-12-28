@@ -19,6 +19,7 @@
 @property (nonatomic, assign) CPSPaneSide lastFocusedSide;
 @property (nonatomic, assign) BOOL splitCollapsedToHome;
 @property (nonatomic, assign) CPSLayoutMode savedModeBeforeHome;
+@property (nonatomic, assign) BOOL debugSimulatorActive; // Runtime-only: ONLY toggled ON by the explicit Simulator button
 @end
 
 @implementation CPSSplitManager
@@ -42,6 +43,7 @@
         _savedBrightness = -1.0;
         _lastFocusedSide = CPSPaneSideRight;
         _savedModeBeforeHome = CPSLayoutModeDualSplit;
+        _debugSimulatorActive = NO;
     }
     return self;
 }
@@ -61,7 +63,7 @@
                                                object:nil];
 
     __weak typeof(self) weakSelf = self;
-    static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOn = 0, tokDbgOff = 0, tokKillMaps = 0, tokHUDDemo = 0;
+    static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOff = 0, tokKillMaps = 0, tokHUDDemo = 0;
 
     notify_register_dispatch(kCPSDarwinPrefsChanged, &tokPrefs, dispatch_get_main_queue(), ^(__unused int t) {
         [[CPSPreferences sharedInstance] reload];
@@ -69,11 +71,9 @@
         [weakSelf.rootWindow reloadDockAndHUDFromPreferences];
         [weakSelf syncAllClientStates];
     });
+    // EXCLUSIVELY this button notification has permission to open the CarPlay Simulator
     notify_register_dispatch(kCPSDarwinDebugToggle, &tokDbgToggle, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf toggleDebugMainScreenOverlay];
-    });
-    notify_register_dispatch(kCPSDarwinDebugOn, &tokDbgOn, dispatch_get_main_queue(), ^(__unused int t) {
-        [weakSelf setDebugMainScreenOverlay:YES];
     });
     notify_register_dispatch(kCPSDarwinDebugOff, &tokDbgOff, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf setDebugMainScreenOverlay:NO];
@@ -218,6 +218,7 @@ static float (*CPSGetBacklightFn(void))(void) {
     [self publishCarPlayActiveDarwinFlag:connected];
 
     if (connected) {
+        self.debugSimulatorActive = NO;
         if (!self.rootWindow || self.rootWindow.isDebugMainScreen) {
             [self destroyWindowAndCleanup];
             id cfg = [CPSDisplayHelper carPlayDisplayConfiguration];
@@ -229,7 +230,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self.rootWindow show];
             CPSLog(@"CARPLAY", @"Attached CPSSplitRootWindow to live CarPlay display");
         }
-    } else if (prefs.debugOnMainScreen) {
+    } else if (self.debugSimulatorActive) {
         if (!self.rootWindow) {
             self.rootWindow = [[CPSSplitRootWindow alloc] initWithDisplayConfiguration:nil debugOnMainScreen:YES];
             self.rootWindow.delegate = self;
@@ -237,7 +238,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             self.rootWindow.rightPane.delegate = self;
             self.rootWindow.splitRatio = prefs.defaultSplitRatio;
             [self.rootWindow show];
-            CPSLog(@"CARPLAY", @"Attached DEBUG Desk Simulator overlay on main iPhone screen");
+            CPSLog(@"CARPLAY", @"Attached FULL-SCREEN LANDSCAPE CarPlay Simulator on main iPhone screen");
         }
     } else {
         [self destroyWindowAndCleanup];
@@ -245,14 +246,20 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)setDebugMainScreenOverlay:(BOOL)enabled {
-    CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    prefs.debugOnMainScreen = enabled;
-    [prefs save];
+    if (enabled) {
+        CPSPreferences *prefs = [CPSPreferences sharedInstance];
+        [prefs reload];
+        if (!prefs.enabled) {
+            prefs.enabled = YES;
+            [prefs save];
+        }
+    }
+    self.debugSimulatorActive = enabled;
     [self handleCarPlayConnectionChanged];
 }
 
 - (void)toggleDebugMainScreenOverlay {
-    [self setDebugMainScreenOverlay:![CPSPreferences sharedInstance].debugOnMainScreen];
+    [self setDebugMainScreenOverlay:!self.debugSimulatorActive];
 }
 
 - (void)destroyWindowAndCleanup {
@@ -434,20 +441,19 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)triggerHUDDemoPreview {
+    if (!self.rootWindow) {
+        CPSLog(@"HUD", @"Skipped HUD demo preview: CarPlay or Simulator is not currently open");
+        return;
+    }
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     [prefs reload];
-    BOOL dirty = NO;
-    if (!prefs.enabled) { prefs.enabled = YES; dirty = YES; }
-    if (!prefs.hudEnabled) { prefs.hudEnabled = YES; dirty = YES; }
-    if (dirty) [prefs save];
-
-    if (!self.rootWindow) {
-        [self setDebugMainScreenOverlay:YES];
+    if (!prefs.hudEnabled) {
+        prefs.hudEnabled = YES;
+        [prefs save];
     }
     [self.rootWindow reloadDockAndHUDFromPreferences];
     [self.rootWindow.trafficHUDView runDemoPreview];
-    CPSLog(@"HUD", @"Triggered 10s Traffic Alert HUD demo preview (source=%@ windowReady=%d)",
-           CPSHUDSourceDisplayName(prefs.hudSource), self.rootWindow ? 1 : 0);
+    CPSLog(@"HUD", @"Triggered 11s Traffic Alert HUD demo preview (source=%@)", CPSHUDSourceDisplayName(prefs.hudSource));
 }
 
 - (void)releaseBundleIDBackToPhone:(NSString *)bundleID {

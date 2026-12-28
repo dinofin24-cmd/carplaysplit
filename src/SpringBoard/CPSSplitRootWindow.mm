@@ -2,6 +2,7 @@
 #import "CPSDisplayHelper.h"
 #import "CPSPreferences.h"
 #import "CPSLogger.h"
+#include <math.h>
 
 static const CGFloat kCPSDividerWidth = 14.0;
 static const CGFloat kCPSDefaultDockW = 48.0;
@@ -40,30 +41,44 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 @interface CPSPassthroughCanvas : UIView
 @property (nonatomic, copy) BOOL (^shouldInterceptPoint)(CGPoint pt);
+@property (nonatomic, assign) BOOL fullScreenOpaque;
 @end
 
 @implementation CPSPassthroughCanvas
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.shouldInterceptPoint && !self.shouldInterceptPoint(point)) return nil;
     UIView *hit = [super hitTest:point withEvent:event];
+    if (self.fullScreenOpaque) return hit ?: self;
     return (hit == self) ? nil : hit;
 }
 @end
 
 @interface CPSDebugRootVC : UIViewController
+@property (nonatomic, copy) void (^onLayout)(void);
 @end
 
 @implementation CPSDebugRootVC
 - (BOOL)_canShowWhileLocked { return YES; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.onLayout) self.onLayout();
+}
 @end
 
 @interface CPSDebugWindow : UIWindow
 @property (nonatomic, copy) BOOL (^shouldInterceptPoint)(CGPoint pt);
+@property (nonatomic, assign) BOOL fullScreenOpaque;
 @end
 
 @implementation CPSDebugWindow
 - (BOOL)_canShowWhileLocked { return YES; }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.fullScreenOpaque) {
+        return [super hitTest:point withEvent:event] ?: self;
+    }
     if (self.shouldInterceptPoint && !self.shouldInterceptPoint(point)) return nil;
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self || hit == self.rootViewController.view) return nil;
@@ -85,6 +100,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIView *dividerView;
 @property (nonatomic, strong) UIView *dividerGrip;
 @property (nonatomic, strong) UIButton *floatingPill;
+@property (nonatomic, strong) UIButton *debugCloseButton;
 @property (nonatomic, strong) CPSAppPickerView *appPickerView;
 @property (nonatomic, assign) BOOL pickerVisible;
 @property (nonatomic, assign) BOOL keyboardVisible;
@@ -113,6 +129,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
 
         [self setupSubViews];
+        if (debugOnMainScreen) {
+            [self syncDebugLandscapeCanvasLayout];
+        }
         [self relayoutAnimated:NO];
     }
     return self;
@@ -132,22 +151,25 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             ? [[CPSDebugWindow alloc] initWithWindowScene:mainWS]
             : [[CPSDebugWindow alloc] initWithFrame:f];
         win.frame = f;
-        win.windowLevel = UIWindowLevelStatusBar + 120.0;
-        win.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.25];
-        win.layer.cornerRadius = 14.0;
-        win.layer.borderWidth = 1.5;
-        win.layer.borderColor = [UIColor systemCyanColor].CGColor;
+        win.windowLevel = UIWindowLevelAlert + 50.0;
+        win.backgroundColor = [UIColor blackColor];
+        win.layer.cornerRadius = 0.0;
+        win.layer.borderWidth = 0.0;
         win.clipsToBounds = YES;
-
-        CPSDebugRootVC *rvc = [[CPSDebugRootVC alloc] init];
-        rvc.view.backgroundColor = [UIColor clearColor];
-        rvc.view.frame = win.bounds;
-        win.rootViewController = rvc;
+        win.fullScreenOpaque = YES;
 
         __weak typeof(self) weakSelf = self;
-        win.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
+        CPSDebugRootVC *rvc = [[CPSDebugRootVC alloc] init];
+        rvc.view.backgroundColor = [UIColor blackColor];
+        rvc.view.frame = win.bounds;
+        rvc.onLayout = ^{
+            [weakSelf syncDebugLandscapeCanvasLayout];
+            [weakSelf relayoutAnimated:NO];
+        };
+        win.rootViewController = rvc;
+        win.shouldInterceptPoint = ^BOOL(__unused CGPoint pt) { return YES; };
         self.nativeWindow = win;
-        CPSLog(@"WINDOW", @"Created DEBUG Desk Simulator window %@ (windowScene=%@)",
+        CPSLog(@"WINDOW", @"Created FULL-SCREEN LANDSCAPE CarPlay Simulator window %@ (windowScene=%@)",
                NSStringFromCGRect(f), mainWS ? @"YES" : @"NO");
         return;
     }
@@ -185,8 +207,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     UIView *hostView = (self.isDebugMainScreen && self.nativeWindow.rootViewController)
         ? self.nativeWindow.rootViewController.view : self.nativeWindow;
     _canvasView = [[CPSPassthroughCanvas alloc] initWithFrame:hostView.bounds];
-    _canvasView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _canvasView.backgroundColor = [UIColor clearColor];
+    _canvasView.autoresizingMask = self.isDebugMainScreen
+        ? UIViewAutoresizingNone
+        : (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
+    _canvasView.backgroundColor = self.isDebugMainScreen ? [UIColor blackColor] : [UIColor clearColor];
+    _canvasView.fullScreenOpaque = self.isDebugMainScreen;
     _canvasView.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
     [hostView addSubview:_canvasView];
 
@@ -290,12 +315,56 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _floatingPill.frame = CGRectMake(MAX(8.0, (b.size.width - 38.0) / 2.0), MAX(8.0, b.size.height - 40.0), 38.0, 32.0);
     [_canvasView addSubview:_floatingPill];
 
+    // Dedicated Close Simulator button pinned at top-right corner (ONLY in Full-Screen Landscape Simulator)
+    if (self.isDebugMainScreen) {
+        _debugCloseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIImageSymbolConfiguration *closeCfg = [UIImageSymbolConfiguration configurationWithPointSize:13.5 weight:UIImageSymbolWeightHeavy];
+        [_debugCloseButton setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:closeCfg] forState:UIControlStateNormal];
+        _debugCloseButton.tintColor = [UIColor whiteColor];
+        _debugCloseButton.backgroundColor = [UIColor colorWithRed:0.86 green:0.16 blue:0.14 alpha:0.92];
+        _debugCloseButton.layer.borderWidth = 1.2;
+        _debugCloseButton.layer.borderColor = [UIColor colorWithRed:1.0 green:0.46 blue:0.42 alpha:0.82].CGColor;
+        _debugCloseButton.clipsToBounds = YES;
+        [_debugCloseButton addTarget:self action:@selector(handleDebugCloseTap) forControlEvents:UIControlEventTouchUpInside];
+        [_canvasView addSubview:_debugCloseButton];
+    }
+
     [self reloadDockAndHUDFromPreferences];
+}
+
+- (void)syncDebugLandscapeCanvasLayout {
+    if (!self.isDebugMainScreen || !self.nativeWindow || !self.canvasView) return;
+    UIView *hostView = self.nativeWindow.rootViewController.view ?: self.nativeWindow;
+    CGRect hb = hostView.bounds;
+    if (hb.size.width < 50.0 || hb.size.height < 50.0) return;
+
+    BOOL hostIsPortrait = (hb.size.height > hb.size.width);
+    CGFloat landW = MAX(hb.size.width, hb.size.height);
+    CGFloat landH = MIN(hb.size.width, hb.size.height);
+
+    self.canvasView.bounds = CGRectMake(0, 0, landW, landH);
+    self.canvasView.center = CGPointMake(hb.size.width * 0.5, hb.size.height * 0.5);
+    self.canvasView.transform = hostIsPortrait
+        ? CGAffineTransformMakeRotation(M_PI_2)
+        : CGAffineTransformIdentity;
+
+    // Symmetric notch / OLED rounded-corner safe area in landscape (full-screen black canvas behind it)
+    CGFloat safeX = (landW >= 760.0) ? 26.0 : 8.0;
+    CGFloat safeY = (landH >= 360.0) ? 8.0 : 4.0;
+    self.carFullBounds = CGRectMake(safeX, safeY, MAX(200.0, landW - safeX * 2.0), MAX(160.0, landH - safeY * 2.0));
+    self.carContentFrame = self.carFullBounds;
+}
+
+- (void)handleDebugCloseTap {
+    if ([self.delegate respondsToSelector:@selector(splitRootWindowDidRequestExitSplit:)]) {
+        [self.delegate splitRootWindowDidRequestExitSplit:self];
+    }
 }
 
 #pragma mark - Pass-Through Touch
 
 - (BOOL)shouldInterceptPoint:(CGPoint)pt {
+    if (self.isDebugMainScreen) return YES;
     if (self.pickerVisible) return YES;
     if (self.keyboardVisible && CGRectContainsPoint(self.keyboardView.frame, pt)) return YES;
     if (!self.dockView.hidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
@@ -386,10 +455,25 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)relayoutAnimated:(BOOL)animated {
     void (^apply)(void) = ^{
+        if (self.isDebugMainScreen) {
+            [self syncDebugLandscapeCanvasLayout];
+        }
         CPSPreferences *prefs = [CPSPreferences sharedInstance];
         CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
         CGRect dockF = CGRectZero;
         CGRect usable = [self usableRectForFullBounds:full dockFrameOut:&dockF];
+
+        // Compute top-right Simulator Close button frame early so panes shift their Switch App button cleanly aside
+        CGRect closeF = CGRectZero;
+        if (self.isDebugMainScreen && self.debugCloseButton) {
+            CGFloat closeSz = 30.0;
+            closeF = CGRectMake(CGRectGetMaxX(full) - closeSz - 4.0, full.origin.y + 4.0, closeSz, closeSz);
+            self.debugCloseButton.frame = closeF;
+            self.debugCloseButton.layer.cornerRadius = closeSz * 0.5;
+            self.debugCloseButton.hidden = NO;
+        }
+        self.leftPane.topRightButtonExtraRightInset = 0.0;
+        self.rightPane.topRightButtonExtraRightInset = 0.0;
 
         BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
         self.dockView.hidden = !showDock;
@@ -424,8 +508,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             } else {
                 self.floatingPill.hidden = !showFallbackPill;
                 self.cinemaBar.hidden = YES;
+                CGRect singleF = CGRectInset(usable, 2.0, 2.0);
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(singleF, CGRectInset(closeF, -6.0, -6.0))) {
+                    self.leftPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                }
                 [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
-                [self.leftPane updateFrame:CGRectInset(usable, 2.0, 2.0)];
+                [self.leftPane updateFrame:singleF];
             }
         } else if (self.layoutMode == CPSLayoutModeHybridLeftNative) {
             self.cinemaFullscreenActive = NO;
@@ -441,8 +529,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dividerGrip.center = CGPointMake(divF.size.width / 2.0, divF.size.height / 2.0);
 
             CGFloat rightX = CGRectGetMaxX(divF);
-            CGRect rightF = CGRectMake(rightX, usable.origin.y, MAX(0.0, CGRectGetMaxX(usable) - rightX), usable.size.height);
-            [self.rightPane updateFrame:CGRectInset(rightF, 2.0, 2.0)];
+            CGRect rightF = CGRectInset(CGRectMake(rightX, usable.origin.y, MAX(0.0, CGRectGetMaxX(usable) - rightX), usable.size.height), 2.0, 2.0);
+            if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
+                self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+            }
+            [self.rightPane updateFrame:rightF];
         } else {
             // Dual Split
             self.cinemaFullscreenActive = NO;
@@ -457,12 +548,15 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dividerView.frame = divF;
             self.dividerGrip.center = CGPointMake(divF.size.width / 2.0, divF.size.height / 2.0);
 
-            CGRect leftF = CGRectMake(usable.origin.x, usable.origin.y, MAX(0.0, divF.origin.x - usable.origin.x), usable.size.height);
+            CGRect leftF = CGRectInset(CGRectMake(usable.origin.x, usable.origin.y, MAX(0.0, divF.origin.x - usable.origin.x), usable.size.height), 2.0, 2.0);
             CGFloat rightX = CGRectGetMaxX(divF);
-            CGRect rightF = CGRectMake(rightX, usable.origin.y, MAX(0.0, CGRectGetMaxX(usable) - rightX), usable.size.height);
+            CGRect rightF = CGRectInset(CGRectMake(rightX, usable.origin.y, MAX(0.0, CGRectGetMaxX(usable) - rightX), usable.size.height), 2.0, 2.0);
+            if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
+                self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+            }
             [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
-            [self.leftPane updateFrame:CGRectInset(leftF, 2.0, 2.0)];
-            [self.rightPane updateFrame:CGRectInset(rightF, 2.0, 2.0)];
+            [self.leftPane updateFrame:leftF];
+            [self.rightPane updateFrame:rightF];
         }
 
         // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
@@ -485,7 +579,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
 
         // Picker & Keyboard frames inside usable area
-        CGFloat pInset = self.isDebugMainScreen ? 6.0 : 14.0;
+        CGFloat pInset = self.isDebugMainScreen ? 10.0 : 14.0;
         self.appPickerView.frame = CGRectInset(usable, pInset, pInset);
         CGFloat kbH = MIN(usable.size.height * 0.56, 210.0);
         self.keyboardView.frame = CGRectMake(usable.origin.x + 8.0,
@@ -499,12 +593,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Picker/Keyboard
+        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Picker/Keyboard -> Simulator Close Button (always topmost!)
         if (showDock) [self.canvasView bringSubviewToFront:self.dockView];
         if (showHUD) [self.canvasView bringSubviewToFront:self.trafficHUDView];
         if (showFallbackPill) [self.canvasView bringSubviewToFront:self.floatingPill];
         if (self.pickerVisible) [self.canvasView bringSubviewToFront:self.appPickerView];
         if (self.keyboardVisible) [self.canvasView bringSubviewToFront:self.keyboardView];
+        if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
     };
 
     if (animated) {
@@ -519,6 +614,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)show {
     self.nativeWindow.hidden = NO;
     self.nativeWindow.alpha = 1.0;
+    if (self.isDebugMainScreen) {
+        [self syncDebugLandscapeCanvasLayout];
+    }
     [self relayoutAnimated:NO];
 }
 
@@ -554,6 +652,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.appPickerView.hidden = NO;
     [self.canvasView bringSubviewToFront:self.appPickerView];
     if (!self.floatingPill.hidden) [self.canvasView bringSubviewToFront:self.floatingPill];
+    if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
     [UIView animateWithDuration:0.18 animations:^{ self.appPickerView.alpha = 1.0; }];
 }
 
@@ -573,6 +672,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.keyboardVisible = YES;
     self.keyboardView.hidden = NO;
     [self.canvasView bringSubviewToFront:self.keyboardView];
+    if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
 }
 
 - (void)updateKeyboardPreviewForBundleID:(NSString *)bundleID text:(NSString *)text {

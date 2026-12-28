@@ -136,7 +136,8 @@
         BOOL compact = (MIN(w, h) < 260.0);
         CGFloat btnSz = compact ? 26.0 : 30.0;
         CGFloat inset = compact ? 5.0 : 6.0;
-        self.switchButton.frame = CGRectMake(MAX(inset, w - btnSz - inset), inset, btnSz, btnSz);
+        CGFloat rightPad = inset + MAX(0.0, self.topRightButtonExtraRightInset);
+        self.switchButton.frame = CGRectMake(MAX(inset, w - btnSz - rightPad), inset, btnSz, btnSz);
         self.switchButton.layer.cornerRadius = btnSz * 0.5;
         [self.view bringSubviewToFront:self.switchButton];
     }

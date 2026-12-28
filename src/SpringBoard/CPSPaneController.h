@@ -28,6 +28,7 @@
 @property (nonatomic, assign) CGFloat zoomScale;
 @property (nonatomic, assign) BOOL headerHidden;
 @property (nonatomic, assign) BOOL showCinemaFullButton;
+@property (nonatomic, assign) CGFloat topRightButtonExtraRightInset;
 
 - (instancetype)initWithSide:(CPSPaneSide)side;
 - (void)loadApplicationWithBundleID:(NSString *)bundleID displayName:(NSString *)displayName;
