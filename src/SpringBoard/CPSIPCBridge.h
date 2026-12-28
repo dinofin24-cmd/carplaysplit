@@ -36,5 +36,6 @@
 - (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)broadcastCommandToAllClients:(NSString *)cmd;
 - (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio;
+- (void)sendGoHomeToCarPlayApp;
 
 @end

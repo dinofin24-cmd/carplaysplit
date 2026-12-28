@@ -279,4 +279,8 @@ static CGRect CPSParseRectString(NSString *s) {
     CPSSendUDPPacket(kCPSUDPPortCarPlayApp, pkt);
 }
 
+- (void)sendGoHomeToCarPlayApp {
+    CPSSendUDPPacket(kCPSUDPPortCarPlayApp, @"SB_GO_HOME");
+}
+
 @end

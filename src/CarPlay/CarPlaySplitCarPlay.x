@@ -118,6 +118,116 @@ static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
            reason, NSStringFromCGRect(contentFrame), NSStringFromCGRect(fullBounds), wireless);
 }
 
+static void CPSSwitchHomeVCToAppGridIfOnDashboard(id dash, id rootVC) {
+    id homeVC = CPSSafeInvoke(rootVC, @"homeViewController");
+    if (!homeVC) return;
+    @try {
+        BOOL onToday = CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
+                       CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO);
+        NSInteger pageIdx = CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1);
+        CPSLog(@"CARPLAY", @"HomeVC state: class=%@ onToday=%d pageIdx=%ld",
+               NSStringFromClass([homeVC class]), onToday ? 1 : 0, (long)pageIdx);
+        if (onToday) {
+            SEL setTodayAnim = NSSelectorFromString(@"setTodayViewVisible:animated:");
+            SEL setToday = NSSelectorFromString(@"setTodayViewVisible:");
+            SEL toggleToday = NSSelectorFromString(@"toggleTodayView");
+            if ([homeVC respondsToSelector:setTodayAnim]) {
+                ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(homeVC, setTodayAnim, NO, YES);
+                return;
+            } else if ([homeVC respondsToSelector:setToday]) {
+                CPSSafeInvokeVoidBool(homeVC, @"setTodayViewVisible:", NO);
+                return;
+            } else if ([homeVC respondsToSelector:toggleToday]) {
+                CPSSafeInvokeVoid(homeVC, @"toggleTodayView");
+                return;
+            }
+        }
+        if (pageIdx == 0) {
+            SEL setPageAnim = NSSelectorFromString(@"setCurrentPageIndex:animated:");
+            SEL scrollPageAnim = NSSelectorFromString(@"scrollToPageIndex:animated:");
+            if ([homeVC respondsToSelector:setPageAnim]) {
+                ((void (*)(id, SEL, NSInteger, BOOL))objc_msgSend)(homeVC, setPageAnim, 1, YES);
+                return;
+            } else if ([homeVC respondsToSelector:scrollPageAnim]) {
+                ((void (*)(id, SEL, NSInteger, BOOL))objc_msgSend)(homeVC, scrollPageAnim, 1, YES);
+                return;
+            }
+            if ([dash respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
+                CPSSafeInvokeVoid1(dash, @"_handleReturnToHomeScreenEvent:", nil);
+            }
+        }
+    } @catch (NSException *e) {
+        CPSLog(@"CARPLAY", @"HomeVC switch exception: %@", e.reason);
+    }
+}
+
+static void CPSNavigateCarPlayToAppGridHome(void) {
+    id d = gCurrentDashboard;
+    id rootVC = gDashboardRootVC ?: CPSSafeInvoke(d, @"rootViewController");
+    if (!d) return;
+
+    BOOL showingApp = CPSSafeInvokeBool(d, @"showingApp", NO);
+    BOOL usedWorkspace = NO;
+
+    @try {
+        if (showingApp) {
+            id ws = CPSSafeInvoke(d, @"workspace");
+            Class reqCls = NSClassFromString(@"DBWorkspaceStateChangeRequest");
+            Class homeItemCls = NSClassFromString(@"DBDashboardWorkspaceStateHomescreenChangeItem");
+            if (ws && reqCls && homeItemCls) {
+                id req = [[reqCls alloc] init];
+                id item = [[homeItemCls alloc] init];
+                if (req && item && [req respondsToSelector:NSSelectorFromString(@"addChangeItem:")] &&
+                    [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
+                    CPSSafeInvokeVoid1(req, @"addChangeItem:", item);
+                    CPSSafeInvokeVoid1(ws, @"requestStateChange:", req);
+                    usedWorkspace = YES;
+                }
+            }
+            if (!usedWorkspace) {
+                if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
+                    CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
+                } else if ([d respondsToSelector:NSSelectorFromString(@"handleHomeEvent")]) {
+                    CPSSafeInvokeVoid(d, @"handleHomeEvent");
+                }
+            } else {
+                // Verify workspace transition succeeded; if still showingApp after 0.16s, invoke _handleReturnToHomeScreenEvent:
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (CPSSafeInvokeBool(d, @"showingApp", NO)) {
+                        @try {
+                            if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
+                                CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
+                                CPSLog(@"CARPLAY", @"GoHome fallback _handleReturnToHomeScreenEvent: invoked");
+                            }
+                        } @catch (__unused NSException *e) {}
+                    }
+                });
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.34 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CPSSwitchHomeVCToAppGridIfOnDashboard(d, rootVC);
+            });
+        } else {
+            // Already on CarPlay Home: ensure App Icons Grid page is shown (not Dashboard widgets)
+            id homeVC = CPSSafeInvoke(rootVC, @"homeViewController");
+            BOOL onToday = CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
+                           CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO);
+            NSInteger pageIdx = CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1);
+            if (onToday || pageIdx == 0) {
+                CPSSwitchHomeVCToAppGridIfOnDashboard(d, rootVC);
+            } else if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
+                // On iOS 26 if homeVC doesn't expose todayViewVisible/currentPageIndex, check if rootVC is showing widgets
+                if (homeVC == nil) {
+                    CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        CPSLog(@"CARPLAY", @"GoHome exception: %@", e.reason);
+    }
+
+    CPSLog(@"CARPLAY", @"GoHome executed (showingApp=%d ws=%d)", showingApp ? 1 : 0, usedWorkspace ? 1 : 0);
+}
+
 static void CPSStartCarPlayUDPListener(void) {
     if (gCPListenFD >= 0) return;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -157,6 +267,12 @@ static void CPSStartCarPlayUDPListener(void) {
                         CPSApplyHybridInsetsToRootVC();
                     });
                 }
+            } else if ([msg isEqualToString:@"SB_GO_HOME"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    gCPSHybridActive = NO;
+                    CPSApplyHybridInsetsToRootVC();
+                    CPSNavigateCarPlayToAppGridHome();
+                });
             }
         }
     });

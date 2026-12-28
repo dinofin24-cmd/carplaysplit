@@ -27,6 +27,7 @@
 - (void)splitRootWindowDidTapDockHome:(CPSSplitRootWindow *)window;
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didMoveHUDToNormalizedPoint:(CGPoint)normCenter;
 - (void)splitRootWindowDidRequestCycleHUDSource:(CPSSplitRootWindow *)window;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectLayoutModeFromMenu:(CPSLayoutMode)mode;
 @end
 
 @interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate>
@@ -63,6 +64,7 @@
 
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target;
 - (void)dismissAppPicker;
+- (void)dismissLayoutMenu;
 - (void)setCinemaFullscreen:(BOOL)fullscreen animated:(BOOL)animated;
 - (void)cycleCinemaZoomMode;
 

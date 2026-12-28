@@ -540,6 +540,7 @@ static float (*CPSGetBacklightFn(void))(void) {
         [self setDebugMainScreenOverlay:NO];
         return;
     }
+    [self.rootWindow dismissLayoutMenu];
     [self.rootWindow hideKeyboard];
     [self.rootWindow.leftPane teardown];
     [self.rootWindow.rightPane teardown];
@@ -653,15 +654,46 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didTapDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
     if (!bundleID.length) return;
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
 
-    // If split panes were collapsed to Home, restore them first
-    if (self.splitCollapsedToHome && window.layoutMode == CPSLayoutModeOff) {
+    // Respect Hybrid / 1-Screen modes directly when tapping a pinned Dock app
+    if (window.layoutMode == CPSLayoutModeHybridLeftNative) {
+        if ([window.rightPane.bundleIdentifier isEqualToString:bundleID]) {
+            [window.rightPane.sceneHost setSceneFocused:YES];
+            self.lastFocusedSide = CPSPaneSideRight;
+            [self rebuildHostedSetAndSync];
+            return;
+        }
+        [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetHybridRight];
+        return;
+    }
+
+    if (window.layoutMode == CPSLayoutModeSingle) {
+        if ([window.leftPane.bundleIdentifier isEqualToString:bundleID]) {
+            [window.leftPane.sceneHost setSceneFocused:YES];
+            self.lastFocusedSide = CPSPaneSideLeft;
+            [self rebuildHostedSetAndSync];
+            return;
+        }
+        [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetFull];
+        return;
+    }
+
+    if (window.layoutMode == CPSLayoutModeOff) {
         self.splitCollapsedToHome = NO;
+        if (!window.isDebugMainScreen && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
+            [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetHybridRight];
+            return;
+        }
+        if (prefs.defaultLayoutMode == CPSLayoutModeSingle) {
+            [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetFull];
+            return;
+        }
         window.layoutMode = (self.savedModeBeforeHome != CPSLayoutModeOff) ? self.savedModeBeforeHome : CPSLayoutModeDualSplit;
         [window relayoutAnimated:NO];
     }
 
-    // If app is already hosted in Left or Right pane, focus it
+    // Dual Split: if app is already hosted in Left or Right pane, focus it
     if ([window.leftPane.bundleIdentifier isEqualToString:bundleID]) {
         [window.leftPane.sceneHost setSceneFocused:YES];
         self.lastFocusedSide = CPSPaneSideLeft;
@@ -699,25 +731,108 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)splitRootWindowDidTapDockHome:(CPSSplitRootWindow *)window {
-    BOOL hasAnyPane = (window.leftPane.bundleIdentifier.length > 0 || window.rightPane.bundleIdentifier.length > 0);
-    if (window.layoutMode != CPSLayoutModeOff) {
-        // Collapse split panes to Home screen (keeping active apps alive for instant 1-tap restore)
-        self.savedModeBeforeHome = window.layoutMode;
-        self.splitCollapsedToHome = YES;
-        window.cinemaFullscreenActive = NO;
-        window.layoutMode = CPSLayoutModeOff;
-        [window relayoutAnimated:YES];
-        [self rebuildHostedSetAndSync];
-    } else if (self.splitCollapsedToHome && (hasAnyPane || window.isDebugMainScreen)) {
-        // Restore collapsed split panes immediately
-        self.splitCollapsedToHome = NO;
-        window.layoutMode = (self.savedModeBeforeHome != CPSLayoutModeOff) ? self.savedModeBeforeHome : CPSLayoutModeDualSplit;
-        [window relayoutAnimated:YES];
-        [self rebuildHostedSetAndSync];
-    } else {
-        // No apps loaded yet: open App Picker
-        CPSPickerTarget defTarget = window.isDebugMainScreen ? CPSPickerTargetLeft : CPSPickerTargetHybridRight;
+    [window hideKeyboard];
+    [window dismissLayoutMenu];
+
+    if (window.isDebugMainScreen) {
+        // Desk Simulator has no CarPlayApp behind it: collapse panes and show App Grid directly
+        if (window.layoutMode != CPSLayoutModeOff) {
+            self.savedModeBeforeHome = window.layoutMode;
+            self.splitCollapsedToHome = YES;
+            window.cinemaFullscreenActive = NO;
+            window.layoutMode = CPSLayoutModeOff;
+            [window relayoutAnimated:YES];
+            [self rebuildHostedSetAndSync];
+        }
+        CPSPreferences *prefs = [CPSPreferences sharedInstance];
+        CPSPickerTarget defTarget = (prefs.defaultLayoutMode == CPSLayoutModeSingle)
+            ? CPSPickerTargetFull : CPSPickerTargetLeft;
         [window presentAppPickerForTarget:defTarget];
+        CPSLog(@"HOME", @"Dock Home tapped (Simulator) -> showing App Grid picker");
+        return;
+    }
+
+    // Real CarPlay: ALWAYS collapse split panes & navigate CarPlayApp to native CarPlay App Icons Grid
+    if (window.layoutMode != CPSLayoutModeOff) {
+        self.savedModeBeforeHome = window.layoutMode;
+    }
+    self.splitCollapsedToHome = YES;
+    window.cinemaFullscreenActive = NO;
+    window.layoutMode = CPSLayoutModeOff;
+    [window relayoutAnimated:YES];
+    [self rebuildHostedSetAndSync];
+    [[CPSIPCBridge sharedInstance] sendGoHomeToCarPlayApp];
+    CPSLog(@"HOME", @"Dock Home tapped -> collapsed split panes & sent SB_GO_HOME to CarPlayApp");
+}
+
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectLayoutModeFromMenu:(CPSLayoutMode)mode {
+    [window hideKeyboard];
+    [window dismissLayoutMenu];
+    self.splitCollapsedToHome = NO;
+    window.cinemaFullscreenActive = NO;
+
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    NSString *leftBid = [window.leftPane.bundleIdentifier copy];
+    NSString *leftName = [window.leftPane.displayName copy];
+    NSString *rightBid = [window.rightPane.bundleIdentifier copy];
+    NSString *rightName = [window.rightPane.displayName copy];
+
+    if (mode == CPSLayoutModeHybridLeftNative) {
+        prefs.defaultLayoutMode = CPSLayoutModeHybridLeftNative;
+        [prefs save];
+
+        if (rightBid.length > 0) {
+            if (leftBid.length > 0) {
+                [window.leftPane teardown];
+            }
+            window.layoutMode = CPSLayoutModeHybridLeftNative;
+            [window relayoutAnimated:YES];
+            self.lastFocusedSide = CPSPaneSideRight;
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (kept right=%@)", rightBid);
+        } else if (leftBid.length > 0) {
+            // Seamlessly move active 1-Screen / Left app to Right pane so native CarPlay opens on Left
+            [window.leftPane teardown];
+            window.layoutMode = CPSLayoutModeHybridLeftNative;
+            [window relayoutAnimated:NO];
+            [window.rightPane loadApplicationWithBundleID:leftBid displayName:leftName];
+            self.lastFocusedSide = CPSPaneSideRight;
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (moved %@ from left to right)", leftBid);
+        } else {
+            // No app open yet: open App Picker targeting Right pane (Hybrid)
+            [window relayoutAnimated:YES];
+            [window presentAppPickerForTarget:CPSPickerTargetHybridRight];
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (opening picker for right pane)");
+        }
+    } else if (mode == CPSLayoutModeSingle) {
+        prefs.defaultLayoutMode = CPSLayoutModeSingle;
+        [prefs save];
+
+        if (leftBid.length > 0) {
+            if (rightBid.length > 0) {
+                [window.rightPane teardown];
+            }
+            window.layoutMode = CPSLayoutModeSingle;
+            [window relayoutAnimated:YES];
+            self.lastFocusedSide = CPSPaneSideLeft;
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (kept left=%@)", leftBid);
+        } else if (rightBid.length > 0) {
+            // Seamlessly expand Right pane app (from Hybrid) to Full 1-Screen
+            [window.rightPane teardown];
+            window.layoutMode = CPSLayoutModeSingle;
+            [window relayoutAnimated:NO];
+            [window.leftPane loadApplicationWithBundleID:rightBid displayName:rightName];
+            self.lastFocusedSide = CPSPaneSideLeft;
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (expanded %@ from right to full)", rightBid);
+        } else {
+            // No app open yet: open App Picker targeting Full 1-Screen
+            [window relayoutAnimated:YES];
+            [window presentAppPickerForTarget:CPSPickerTargetFull];
+            CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (opening picker for full screen)");
+        }
     }
 }
 

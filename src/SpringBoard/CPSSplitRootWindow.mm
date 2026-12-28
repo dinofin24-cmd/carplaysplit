@@ -100,6 +100,14 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIView *dividerView;
 @property (nonatomic, strong) UIView *dividerGrip;
 @property (nonatomic, strong) UIButton *floatingPill;
+@property (nonatomic, strong) UIButton *layoutButton;
+@property (nonatomic, strong) UIControl *layoutMenuBackdrop;
+@property (nonatomic, strong) UIView *layoutMenuView;
+@property (nonatomic, strong) UIVisualEffectView *layoutMenuBlur;
+@property (nonatomic, strong) UIButton *layoutHybridBtn;
+@property (nonatomic, strong) UIButton *layoutSingleBtn;
+@property (nonatomic, assign) BOOL layoutMenuVisible;
+@property (nonatomic, strong) NSTimer *layoutMenuAutoHideTimer;
 @property (nonatomic, strong) UIButton *debugCloseButton;
 @property (nonatomic, strong) CPSAppPickerView *appPickerView;
 @property (nonatomic, assign) BOOL pickerVisible;
@@ -317,6 +325,60 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _floatingPill.frame = CGRectMake(MAX(8.0, (b.size.width - 38.0) / 2.0), MAX(8.0, b.size.height - 40.0), 38.0, 32.0);
     [_canvasView addSubview:_floatingPill];
 
+    // Top-center "Bố cục" pill button (lets user switch cleanly between Hybrid and 1 Màn anytime)
+    _layoutButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *layCfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold];
+    [_layoutButton setImage:[UIImage systemImageNamed:@"rectangle.split.2x1.fill" withConfiguration:layCfg] forState:UIControlStateNormal];
+    [_layoutButton setTitle:@" Bố cục" forState:UIControlStateNormal];
+    [_layoutButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _layoutButton.tintColor = [UIColor colorWithRed:0.32 green:0.90 blue:0.70 alpha:1.0];
+    _layoutButton.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    _layoutButton.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.84];
+    _layoutButton.layer.borderWidth = 1.0;
+    _layoutButton.layer.borderColor = [UIColor colorWithRed:0.30 green:0.84 blue:0.66 alpha:0.62].CGColor;
+    _layoutButton.clipsToBounds = YES;
+    [_layoutButton addTarget:self action:@selector(handleLayoutButtonTap) forControlEvents:UIControlEventTouchUpInside];
+    [_canvasView addSubview:_layoutButton];
+
+    // Transparent backdrop for tap-outside dismiss of Layout menu
+    _layoutMenuBackdrop = [[UIControl alloc] initWithFrame:_canvasView.bounds];
+    _layoutMenuBackdrop.backgroundColor = [UIColor clearColor];
+    _layoutMenuBackdrop.hidden = YES;
+    [_layoutMenuBackdrop addTarget:self action:@selector(dismissLayoutMenu) forControlEvents:UIControlEventTouchUpInside];
+    [_canvasView addSubview:_layoutMenuBackdrop];
+
+    // Floating glass selector menu: [ Hybrid | 1 Màn ]
+    _layoutMenuView = [[UIView alloc] initWithFrame:CGRectZero];
+    _layoutMenuView.clipsToBounds = YES;
+    _layoutMenuView.layer.cornerRadius = 14.0;
+    _layoutMenuView.layer.borderWidth = 1.0;
+    _layoutMenuView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+    _layoutMenuView.hidden = YES;
+    _layoutMenuView.alpha = 0.0;
+
+    _layoutMenuBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    [_layoutMenuView addSubview:_layoutMenuBlur];
+
+    UIImageSymbolConfiguration *optCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightBold];
+    _layoutHybridBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_layoutHybridBtn setImage:[UIImage systemImageNamed:@"rectangle.lefthalf.inset.filled" withConfiguration:optCfg] forState:UIControlStateNormal];
+    [_layoutHybridBtn setTitle:@" Hybrid" forState:UIControlStateNormal];
+    _layoutHybridBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    _layoutHybridBtn.layer.cornerRadius = 10.0;
+    _layoutHybridBtn.clipsToBounds = YES;
+    [_layoutHybridBtn addTarget:self action:@selector(handleSelectHybridLayout) forControlEvents:UIControlEventTouchUpInside];
+    [_layoutMenuView addSubview:_layoutHybridBtn];
+
+    _layoutSingleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_layoutSingleBtn setImage:[UIImage systemImageNamed:@"rectangle.fill" withConfiguration:optCfg] forState:UIControlStateNormal];
+    [_layoutSingleBtn setTitle:@" 1 Màn" forState:UIControlStateNormal];
+    _layoutSingleBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    _layoutSingleBtn.layer.cornerRadius = 10.0;
+    _layoutSingleBtn.clipsToBounds = YES;
+    [_layoutSingleBtn addTarget:self action:@selector(handleSelectSingleLayout) forControlEvents:UIControlEventTouchUpInside];
+    [_layoutMenuView addSubview:_layoutSingleBtn];
+    [_canvasView addSubview:_layoutMenuView];
+
     // Dedicated Close Simulator button pinned at top-right corner (ONLY in Full-Screen Landscape Simulator)
     if (self.isDebugMainScreen) {
         _debugCloseButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -368,8 +430,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (BOOL)shouldInterceptPoint:(CGPoint)pt {
     if (self.isDebugMainScreen) return YES;
     if (self.pickerVisible) return YES;
+    if (self.layoutMenuVisible) return YES;
     if (self.keyboardVisible && CGRectContainsPoint(self.keyboardView.frame, pt)) return YES;
     if (!self.dockView.hidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
+    if (!self.layoutButton.hidden && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
     if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
     if (!self.floatingPill.hidden && CGRectContainsPoint(CGRectInset(self.floatingPill.frame, -6.0, -6.0), pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
@@ -564,6 +628,34 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.rightPane updateFrame:rightF];
         }
 
+        // Top-center "Bố cục" pill button & floating glass menu (Hybrid / 1 Màn)
+        BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
+        self.layoutButton.hidden = !showLayoutBtn;
+        BOOL compactLayoutBtn = (MIN(usable.size.width, usable.size.height) < 300.0);
+        CGFloat lbW = compactLayoutBtn ? 76.0 : 86.0;
+        CGFloat lbH = compactLayoutBtn ? 22.0 : 25.0;
+        CGFloat lbX = round(CGRectGetMidX(usable) - lbW * 0.5);
+        CGFloat lbY = round(usable.origin.y + 4.0);
+        self.layoutButton.frame = CGRectMake(lbX, lbY, lbW, lbH);
+        self.layoutButton.layer.cornerRadius = lbH * 0.5;
+        self.layoutButton.titleLabel.font = [UIFont systemFontOfSize:(compactLayoutBtn ? 10.0 : 11.0) weight:UIFontWeightBold];
+
+        self.layoutMenuBackdrop.frame = self.canvasView.bounds;
+        CGFloat menuW = 204.0;
+        CGFloat menuH = 46.0;
+        CGFloat menuX = round(CGRectGetMidX(self.layoutButton.frame) - menuW * 0.5);
+        menuX = MIN(MAX(menuX, usable.origin.x + 6.0), MAX(usable.origin.x + 6.0, CGRectGetMaxX(usable) - menuW - 6.0));
+        CGFloat menuY = CGRectGetMaxY(self.layoutButton.frame) + 6.0;
+        self.layoutMenuView.frame = CGRectMake(menuX, menuY, menuW, menuH);
+        self.layoutMenuBlur.frame = self.layoutMenuView.bounds;
+        CGFloat btnInset = 6.0;
+        CGFloat btnGap = 6.0;
+        CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap) * 0.5);
+        CGFloat optH = menuH - btnInset * 2.0;
+        self.layoutHybridBtn.frame = CGRectMake(btnInset, btnInset, optW, optH);
+        self.layoutSingleBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, optH);
+        [self updateLayoutMenuSelectionStyles];
+
         // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
         BOOL showHUD = prefs.hudEnabled;
         self.trafficHUDView.hidden = !showHUD;
@@ -580,6 +672,14 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             CGFloat halfH = hsz.height / 2.0;
             cx = MIN(MAX(cx, full.origin.x + halfW + 4.0), MAX(full.origin.x + halfW + 4.0, CGRectGetMaxX(full) - halfW - 4.0));
             cy = MIN(MAX(cy, full.origin.y + halfH + 4.0), MAX(full.origin.y + halfH + 4.0, CGRectGetMaxY(full) - halfH - 4.0));
+            if (showLayoutBtn) {
+                CGRect hudRect = CGRectMake(cx - halfW, cy - halfH, hsz.width, hsz.height);
+                CGRect btnGuard = CGRectInset(self.layoutButton.frame, -6.0, -4.0);
+                if (CGRectIntersectsRect(hudRect, btnGuard)) {
+                    cy = MIN(CGRectGetMaxY(full) - halfH - 4.0,
+                             CGRectGetMaxY(self.layoutButton.frame) + halfH + 4.0);
+                }
+            }
             self.trafficHUDView.bounds = CGRectMake(0, 0, hsz.width, hsz.height);
             self.trafficHUDView.center = CGPointMake(cx, cy);
         }
@@ -599,10 +699,16 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Picker/Keyboard -> Simulator Close Button (always topmost!)
+        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
         if (showDock) [self.canvasView bringSubviewToFront:self.dockView];
         if (showHUD) [self.canvasView bringSubviewToFront:self.trafficHUDView];
         if (showFallbackPill) [self.canvasView bringSubviewToFront:self.floatingPill];
+        if (showLayoutBtn) [self.canvasView bringSubviewToFront:self.layoutButton];
+        if (self.layoutMenuVisible) {
+            [self.canvasView bringSubviewToFront:self.layoutMenuBackdrop];
+            [self.canvasView bringSubviewToFront:self.layoutButton];
+            [self.canvasView bringSubviewToFront:self.layoutMenuView];
+        }
         if (self.pickerVisible) [self.canvasView bringSubviewToFront:self.appPickerView];
         if (self.keyboardVisible) [self.canvasView bringSubviewToFront:self.keyboardView];
         if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
@@ -615,7 +721,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
-#pragma mark - Visibility, Cinema, Picker & Keyboard
+#pragma mark - Visibility, Cinema, Layout Menu, Picker & Keyboard
 
 - (void)show {
     self.nativeWindow.hidden = NO;
@@ -627,6 +733,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)hideAndDestroy {
+    [self.layoutMenuAutoHideTimer invalidate];
+    self.layoutMenuAutoHideTimer = nil;
+    [self dismissLayoutMenu];
     [self hideKeyboard];
     [self.dockView stopTimers];
     [self.trafficHUDView stopTimers];
@@ -638,6 +747,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)setCinemaFullscreen:(BOOL)fullscreen animated:(BOOL)animated {
     if (self.layoutMode != CPSLayoutModeSingle) return;
+    [self dismissLayoutMenu];
     self.cinemaFullscreenActive = fullscreen;
     [self relayoutAnimated:animated];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSetCinemaFullscreen:)]) {
@@ -651,10 +761,113 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self.cinemaBar updatePlayingState:YES title:self.leftPane.displayName zoomMode:self.cinemaZoomMode];
 }
 
+- (void)updateLayoutMenuSelectionStyles {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    BOOL isHybridActive = (self.layoutMode == CPSLayoutModeHybridLeftNative) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative);
+    BOOL isSingleActive = (self.layoutMode == CPSLayoutModeSingle) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeSingle);
+
+    if (isHybridActive) {
+        self.layoutHybridBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.72 blue:0.48 alpha:0.92];
+        [self.layoutHybridBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.layoutHybridBtn.tintColor = [UIColor whiteColor];
+    } else {
+        self.layoutHybridBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [self.layoutHybridBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
+        self.layoutHybridBtn.tintColor = [UIColor colorWithRed:0.32 green:0.90 blue:0.70 alpha:0.95];
+    }
+
+    if (isSingleActive) {
+        self.layoutSingleBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.48 blue:0.96 alpha:0.94];
+        [self.layoutSingleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.layoutSingleBtn.tintColor = [UIColor whiteColor];
+    } else {
+        self.layoutSingleBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [self.layoutSingleBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
+        self.layoutSingleBtn.tintColor = [UIColor colorWithRed:0.42 green:0.74 blue:1.0 alpha:0.95];
+    }
+
+    if (self.layoutMenuVisible) {
+        self.layoutButton.backgroundColor = [UIColor colorWithRed:0.09 green:0.20 blue:0.28 alpha:0.94];
+        self.layoutButton.layer.borderColor = [UIColor colorWithRed:0.36 green:0.94 blue:0.74 alpha:0.95].CGColor;
+    } else {
+        self.layoutButton.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.84];
+        self.layoutButton.layer.borderColor = [UIColor colorWithRed:0.30 green:0.84 blue:0.66 alpha:0.62].CGColor;
+    }
+}
+
+- (void)handleLayoutButtonTap {
+    if (self.layoutMenuVisible) {
+        [self dismissLayoutMenu];
+    } else {
+        [self presentLayoutMenu];
+    }
+}
+
+- (void)presentLayoutMenu {
+    if (self.pickerVisible) [self dismissAppPicker];
+    if (self.keyboardVisible) [self hideKeyboard];
+    self.layoutMenuVisible = YES;
+    [self updateLayoutMenuSelectionStyles];
+    self.layoutMenuBackdrop.hidden = NO;
+    self.layoutMenuView.hidden = NO;
+    [self.canvasView bringSubviewToFront:self.layoutMenuBackdrop];
+    [self.canvasView bringSubviewToFront:self.layoutButton];
+    [self.canvasView bringSubviewToFront:self.layoutMenuView];
+    if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
+
+    self.layoutMenuView.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.layoutMenuView.alpha = 1.0;
+        self.layoutMenuView.transform = CGAffineTransformIdentity;
+    } completion:nil];
+
+    [self.layoutMenuAutoHideTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.layoutMenuAutoHideTimer = [NSTimer scheduledTimerWithTimeInterval:6.0 repeats:NO block:^(__unused NSTimer *t) {
+        [weakSelf dismissLayoutMenu];
+    }];
+}
+
+- (void)dismissLayoutMenu {
+    [self.layoutMenuAutoHideTimer invalidate];
+    self.layoutMenuAutoHideTimer = nil;
+    if (!self.layoutMenuVisible && self.layoutMenuView.hidden) return;
+    self.layoutMenuVisible = NO;
+    self.layoutMenuBackdrop.hidden = YES;
+    [self updateLayoutMenuSelectionStyles];
+    [UIView animateWithDuration:0.14 animations:^{
+        self.layoutMenuView.alpha = 0.0;
+        self.layoutMenuView.transform = CGAffineTransformMakeScale(0.95, 0.95);
+    } completion:^(__unused BOOL finished) {
+        if (!self.layoutMenuVisible) {
+            self.layoutMenuView.hidden = YES;
+            self.layoutMenuView.transform = CGAffineTransformIdentity;
+        }
+    }];
+}
+
+- (void)handleSelectHybridLayout {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
+        [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeHybridLeftNative];
+    }
+}
+
+- (void)handleSelectSingleLayout {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
+        [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeSingle];
+    }
+}
+
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target {
+    [self dismissLayoutMenu];
     self.appPickerView.selectedTarget = target;
     [self.appPickerView reloadInstalledApps];
     self.pickerVisible = YES;
+    self.layoutButton.hidden = YES;
     self.appPickerView.hidden = NO;
     [self.canvasView bringSubviewToFront:self.appPickerView];
     if (!self.floatingPill.hidden) [self.canvasView bringSubviewToFront:self.floatingPill];
@@ -664,6 +877,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)dismissAppPicker {
     self.pickerVisible = NO;
+    if (!self.cinemaFullscreenActive) {
+        self.layoutButton.hidden = NO;
+    }
     [UIView animateWithDuration:0.16 animations:^{
         self.appPickerView.alpha = 0.0;
     } completion:^(__unused BOOL f) {
@@ -672,6 +888,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)showKeyboardForBundleID:(NSString *)bundleID appName:(NSString *)appName previewText:(NSString *)text {
+    [self dismissLayoutMenu];
     CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
     CGRect usable = [self usableRectForFullBounds:full dockFrameOut:NULL];
     CGFloat kbH = MIN(usable.size.height * 0.54, 210.0);
@@ -702,6 +919,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 #pragma mark - Gestures
 
 - (void)handlePillTap {
+    [self dismissLayoutMenu];
     if (self.pickerVisible) {
         [self dismissAppPicker];
     } else {
@@ -802,6 +1020,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 #pragma mark - CPSCustomDockViewDelegate
 
 - (void)dockView:(CPSCustomDockView *)dock didTapAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    [self dismissLayoutMenu];
     if (self.pickerVisible) [self dismissAppPicker];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didTapDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didTapDockAppBundleID:bundleID displayName:displayName];
@@ -809,6 +1028,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)dockView:(CPSCustomDockView *)dock didLongPressAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
+    [self dismissLayoutMenu];
     if (self.pickerVisible) [self dismissAppPicker];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didLongPressDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didLongPressDockAppBundleID:bundleID displayName:displayName];
@@ -816,10 +1036,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)dockViewDidTapHome:(CPSCustomDockView *)dock {
-    if (self.pickerVisible) {
-        [self dismissAppPicker];
-        return;
-    }
+    [self dismissLayoutMenu];
+    if (self.pickerVisible) [self dismissAppPicker];
+    if (self.keyboardVisible) [self hideKeyboard];
     if ([self.delegate respondsToSelector:@selector(splitRootWindowDidTapDockHome:)]) {
         [self.delegate splitRootWindowDidTapDockHome:self];
     }

@@ -11,7 +11,7 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.4.6"
+#define kCPSVersionString @"0.4.7"
 
 // ============================================================================
 // Rootless-safe Paths & Localhost UDP Ports
