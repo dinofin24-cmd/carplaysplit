@@ -451,7 +451,11 @@ static float (*CPSGetBacklightFn(void))(void) {
         [[CPSIPCBridge sharedInstance] sendCommand:(prefs.gpu3xThermalCapEnabled ? @"FPS_CAP|1" : @"FPS_CAP|0") toBundleID:bid];
     }
 
-    // Deep-Freeze occluded background navigation maps (exempt active HUD source so alerts never stop!)
+    // Deep-Freeze occluded background navigation maps ONLY when Split/Single completely covers native CarPlay!
+    // In Off or Hybrid (Native CarPlay Left) modes, native CarPlay maps on the left MUST NEVER be frozen.
+    BOOL nativeCarPlayVisible = (!self.rootWindow ||
+                                 self.rootWindow.layoutMode == CPSLayoutModeOff ||
+                                 self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative);
     NSMutableSet<NSString *> *navCandidates = [NSMutableSet setWithArray:@[
         @"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", @"vn.vietmap.live", @"com.vietmap.live"
     ]];
@@ -460,7 +464,9 @@ static float (*CPSGetBacklightFn(void))(void) {
     for (NSString *navBid in navCandidates) {
         if ([activeSet containsObject:navBid]) continue;
         [[CPSIPCBridge sharedInstance] sendCommand:@"CARPLAY_HOSTED|0" toBundleID:navBid];
-        BOOL shouldFreeze = prefs.deepMapFreezeEnabled && ![self isBundleIDProtectedAsHUDSource:navBid];
+        BOOL shouldFreeze = (!nativeCarPlayVisible &&
+                             prefs.deepMapFreezeEnabled &&
+                             ![self isBundleIDProtectedAsHUDSource:navBid]);
         [[CPSIPCBridge sharedInstance] sendCommand:(shouldFreeze ? @"MAP_FREEZE|1" : @"MAP_FREEZE|0") toBundleID:navBid];
     }
 
@@ -899,6 +905,11 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (!CPSIsNavigationBundleID(bundleID)) return NO;
     if (![CPSPreferences sharedInstance].deepMapFreezeEnabled) return NO;
     if ([self isBundleIDProtectedAsHUDSource:bundleID]) return NO;
+    if (!self.rootWindow ||
+        self.rootWindow.layoutMode == CPSLayoutModeOff ||
+        self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative) {
+        return NO;
+    }
     return [self hasAnyHostedApp] && ![self isBundleIDHostedOnCarPlay:bundleID];
 }
 

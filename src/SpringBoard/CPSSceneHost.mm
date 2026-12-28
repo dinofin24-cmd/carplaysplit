@@ -164,14 +164,31 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
     }
     NSString *sceneID = CPSSafeInvoke(scene, @"identifier") ?: @"";
     if ([sceneID containsString:@"CarPlay"] || [sceneID containsString:@"CPTemplate"] ||
-        [sceneID containsString:@"Dashboard"] || [sceneID containsString:@"Cluster"]) {
+        [sceneID containsString:@"Dashboard"] || [sceneID containsString:@"Cluster"] ||
+        [sceneID containsString:@"Instrument"]) {
         return NO;
     }
     id spec = CPSSafeInvoke(scene, @"specification");
     NSString *specName = spec ? NSStringFromClass([spec class]) : @"";
     if ([specName containsString:@"CRSUI"] || [specName containsString:@"CPTemplate"] ||
         [specName containsString:@"CarPlay"] || [specName containsString:@"Cluster"] ||
-        [specName containsString:@"Widget"] || [specName containsString:@"Poster"]) {
+        [specName containsString:@"Dashboard"] || [specName containsString:@"Widget"] ||
+        [specName containsString:@"Poster"]) {
+        return NO;
+    }
+
+    // Strict display check: NEVER touch or steal a scene living on the CarPlay / external display!
+    id curSettings = CPSSafeInvoke(scene, @"settings");
+    id dispCfg = CPSSafeInvoke(curSettings, @"displayConfiguration");
+    id dispId = CPSSafeInvoke(curSettings, @"displayIdentity") ?: CPSSafeInvoke(dispCfg, @"identity");
+    if (dispId) {
+        if (CPSSafeInvokeBool(dispId, @"isCarDisplay", NO) ||
+            CPSSafeInvokeBool(dispId, @"isCarInstrumentsDisplay", NO) ||
+            !CPSSafeInvokeBool(dispId, @"isMainDisplay", YES)) {
+            return NO;
+        }
+    }
+    if (dispCfg && !CPSSafeInvokeBool(dispCfg, @"isMainDisplay", YES)) {
         return NO;
     }
 
@@ -326,17 +343,22 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
     if (self.loadGeneration != gen) return;
     id sc = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
     BOOL running = [self isProcessRunningForBundleID:self.bundleIdentifier] || ([CPSSceneHost clientPIDForScene:sc] > 0);
-    if (sc && running) {
+    NSUInteger layers = [CPSSceneHost gpuLayerCountForScene:sc];
+    NSInteger contentState = sc ? CPSSafeInvokeInt(sc, @"contentState", 0) : 0;
+    BOOL sceneLive = (sc && running && (layers > 0 || contentState == 2));
+
+    if (sceneLive || (sc && running && attemptsLeft <= 8)) {
         if (completion) completion(sc);
         return;
     }
-    if (attemptsLeft == 16 && !triedOpenFallback) {
+    if (attemptsLeft == 20 && !triedOpenFallback) {
         triedOpenFallback = YES;
         [self triggerOpenApplicationServiceFallback];
     }
     if (attemptsLeft <= 0) {
         if (sc) {
-            CPSLog(@"SCENE", @"Scene poll timeout for %@ with partial scene (running=%d)", self.bundleIdentifier, running);
+            CPSLog(@"SCENE", @"Scene poll timeout for %@ with partial scene (running=%d layers=%lu state=%ld)",
+                   self.bundleIdentifier, running, (unsigned long)layers, (long)contentState);
         }
         if (completion) completion(sc);
         return;
@@ -349,7 +371,9 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
 
 - (void)launchAndAcquireSceneGeneration:(NSUInteger)gen completion:(void (^)(id foundScene))completion {
     id existing = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
-    if (existing && ([self isProcessRunningForBundleID:self.bundleIdentifier] || [CPSSceneHost clientPIDForScene:existing] > 0)) {
+    if (existing &&
+        ([self isProcessRunningForBundleID:self.bundleIdentifier] || [CPSSceneHost clientPIDForScene:existing] > 0) &&
+        ([CPSSceneHost gpuLayerCountForScene:existing] > 0 || CPSSafeInvokeInt(existing, @"contentState", 0) == 2)) {
         if (completion) completion(existing);
         return;
     }
@@ -578,8 +602,38 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
                                      zoomScale:strongSelf.zoomScale
                                    scalingMode:strongSelf.scalingMode];
 
-        CPSLog(@"SCENE", @"Hosted %@ (logical=%@) inside %@",
-               strongSelf.bundleIdentifier, NSStringFromCGRect(strongSelf.lastLogicalFrame), strongSelf.presenterIdentifier);
+        NSUInteger initLayers = [CPSSceneHost gpuLayerCountForScene:foundScene];
+        NSInteger initState = CPSSafeInvokeInt(foundScene, @"contentState", 0);
+        NSString *initSid = CPSSafeInvoke(foundScene, @"identifier") ?: @"?";
+        CPSLog(@"SCENE", @"Hosted %@ (logical=%@ layers=%lu state=%ld sid=%@) inside %@",
+               strongSelf.bundleIdentifier, NSStringFromCGRect(strongSelf.lastLogicalFrame),
+               (unsigned long)initLayers, (long)initState, initSid, strongSelf.presenterIdentifier);
+
+        if (initLayers == 0) {
+            // Post-attach black-scene watchdog: if scene still has 0 GPU layers after 1.4s, wake Phone UI & re-bind!
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) ss = weakSelf;
+                if (!ss || !ss.isActive || ss.loadGeneration != gen || !ss.containerView) return;
+                if ([CPSSceneHost gpuLayerCountForScene:ss.scene] > 0) return;
+
+                id better = [ss findBestPhoneSceneForBundleID:ss.bundleIdentifier];
+                if (better && better != ss.scene && [CPSSceneHost gpuLayerCountForScene:better] > 0) {
+                    CPSLog(@"SCENE", @"Black-scene watchdog switching %@ to live GPU scene (%lu layers)",
+                           ss.bundleIdentifier, (unsigned long)[CPSSceneHost gpuLayerCountForScene:better]);
+                    UIView *cont = ss.containerView;
+                    CGRect tf = cont.bounds;
+                    id<CPSSceneHostDelegate> savedDel = ss.delegate;
+                    ss.delegate = nil;
+                    [ss invalidateAndRestoreToPhone:NO];
+                    ss.delegate = savedDel;
+                    [ss attachToContainerView:cont targetFrame:tf];
+                } else {
+                    CPSLog(@"SCENE", @"Black-scene watchdog waking Phone UI for %@ (layers=0)", ss.bundleIdentifier);
+                    [ss triggerOpenApplicationServiceFallback];
+                    [ss refreshPresenterAfterScreenReturn];
+                }
+            });
+        }
 
         if ([strongSelf.delegate respondsToSelector:@selector(sceneHostDidBecomeReady:)]) {
             [strongSelf.delegate sceneHostDidBecomeReady:strongSelf];

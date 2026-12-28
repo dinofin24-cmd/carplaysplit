@@ -918,9 +918,37 @@ static void CPSApplyGPUViewPauseRecursive(UIView *v, BOOL paused) {
     }
 }
 
+static BOOL CPSIsSceneCarPlay(UIScene *sc) {
+    if (!sc) return NO;
+    NSString *cls = NSStringFromClass([sc class]);
+    if ([cls containsString:@"CPTemplate"] || [cls containsString:@"CarPlay"] || [cls containsString:@"CRSUI"]) {
+        return YES;
+    }
+    if ([sc isKindOfClass:[UIWindowScene class]]) {
+        UIScreen *scr = ((UIWindowScene *)sc).screen;
+        if (scr && CPSSafeInvokeBool(scr, @"_isCarScreen", NO)) return YES;
+    }
+    return NO;
+}
+
+static BOOL CPSShouldDeepFreezeNavNow(void) {
+    if (!gIsNavApp || !gDeepFrozen || gIsHostedInCarPlay) return NO;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (CPSIsSceneCarPlay(sc)) {
+            if (sc.activationState == UISceneActivationStateForegroundActive ||
+                sc.activationState == UISceneActivationStateForegroundInactive) {
+                return NO;
+            }
+        } else if (sc.activationState == UISceneActivationStateForegroundActive) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 static void CPSApplyDisplayLinkAndFreezeState(void) {
     CPSEnsureClientTables();
-    BOOL freezeNow = (gIsNavApp && gDeepFrozen);
+    BOOL freezeNow = CPSShouldDeepFreezeNavNow();
     float targetFPS = gIsNavApp ? 24.0f : 30.0f;
 
     for (CADisplayLink *dl in gTrackedDisplayLinks) {
@@ -947,8 +975,10 @@ static void CPSApplyDisplayLinkAndFreezeState(void) {
 
     if (gIsNavApp) {
         for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (CPSIsSceneCarPlay(sc)) continue; // NEVER pause GPU views of native CarPlay scenes!
             if ([sc isKindOfClass:[UIWindowScene class]]) {
                 for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                    if (w.screen && CPSSafeInvokeBool(w.screen, @"_isCarScreen", NO)) continue;
                     CPSApplyGPUViewPauseRecursive(w, freezeNow);
                 }
             }
@@ -1543,9 +1573,27 @@ static void CPSQueryPrefsFromSpringBoard(void) {
 
 %end
 
-// 1. Smart Audio Mixing: ONLY Navigation apps get MixWithOthers + DuckOthers!
+// 1. Smart Audio Mixing: ONLY Navigation apps get MixWithOthers (NEVER force DuckOthers, which
+//    causes iOS mediaserverd to permanently attenuate CarPlay music/YouTube volume by ~15 dB while
+//    nav apps like Vietmap LIVE / Google Maps stay active in background!).
 //    Media apps (YouTube, Spotify...) keep exclusive Playback so Steering-Wheel buttons work natively!
 %hook AVAudioSession
+
+- (BOOL)setCategory:(AVAudioSessionCategory)category error:(NSError **)outError {
+    if (gTweakEnabled && gAudioMixEnabled && gIsNavApp) {
+        if ([category isEqualToString:AVAudioSessionCategorySoloAmbient]) {
+            category = AVAudioSessionCategoryAmbient;
+        }
+        if ([category isEqualToString:AVAudioSessionCategoryPlayback] ||
+            [category isEqualToString:AVAudioSessionCategoryAmbient] ||
+            [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
+            return [self setCategory:category
+                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                               error:outError];
+        }
+    }
+    return %orig(category, outError);
+}
 
 - (BOOL)setCategory:(AVAudioSessionCategory)category
         withOptions:(AVAudioSessionCategoryOptions)options
@@ -1558,9 +1606,6 @@ static void CPSQueryPrefsFromSpringBoard(void) {
             [category isEqualToString:AVAudioSessionCategoryAmbient] ||
             [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
             options |= AVAudioSessionCategoryOptionMixWithOthers;
-            if (![category isEqualToString:AVAudioSessionCategoryAmbient]) {
-                options |= AVAudioSessionCategoryOptionDuckOthers;
-            }
         }
     }
     return %orig(category, options, outError);
@@ -1578,9 +1623,6 @@ static void CPSQueryPrefsFromSpringBoard(void) {
             [category isEqualToString:AVAudioSessionCategoryAmbient] ||
             [category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
             options |= AVAudioSessionCategoryOptionMixWithOthers;
-            if (![category isEqualToString:AVAudioSessionCategoryAmbient]) {
-                options |= AVAudioSessionCategoryOptionDuckOthers;
-            }
         }
     }
     return %orig(category, mode, options, outError);
@@ -1687,7 +1729,7 @@ static __thread BOOL tInScreenTraitHook = NO;
     if (dl) {
         CPSEnsureClientTables();
         [gTrackedDisplayLinks addObject:dl];
-        if (gIsNavApp && gDeepFrozen) {
+        if (CPSShouldDeepFreezeNavNow()) {
             dl.paused = YES;
         } else if (gIsHostedInCarPlay && gFPSCapEnabled) {
             float fps = gIsNavApp ? 24.0f : 30.0f;
@@ -1717,7 +1759,7 @@ static __thread BOOL tInScreenTraitHook = NO;
 - (void)startUpdatingLocation {
     CPSEnsureClientTables();
     [gTrackedLocManagers addObject:self];
-    if (gIsNavApp && gDeepFrozen) {
+    if (CPSShouldDeepFreezeNavNow()) {
         return;
     }
     %orig;
@@ -1913,6 +1955,14 @@ static __thread BOOL tInScreenTraitHook = NO;
         [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
             CPSScheduleKeyboardBlurIfIdle();
         }];
+        if (gIsNavApp) {
+            [nc addObserverForName:UISceneDidActivateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+                CPSApplyDisplayLinkAndFreezeState();
+            }];
+            [nc addObserverForName:UISceneWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+                CPSApplyDisplayLinkAndFreezeState();
+            }];
+        }
 
         static int sClientPrefsTok = 0, sCarPlayActiveTok = 0, sYTiPadTok = 0;
         notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {

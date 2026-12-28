@@ -196,6 +196,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     }
 
     self.nativeWindow.backgroundColor = [UIColor clearColor];
+    self.nativeWindow.opaque = NO;
     self.nativeWindow.windowLevel = UIWindowLevelStatusBar + 50.0;
     CPSLog(@"WINDOW", @"Created CarPlay window %@ bounds=%@",
            NSStringFromClass([self.nativeWindow class]), NSStringFromCGRect(self.nativeWindow.bounds));
@@ -211,6 +212,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         ? UIViewAutoresizingNone
         : (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
     _canvasView.backgroundColor = self.isDebugMainScreen ? [UIColor blackColor] : [UIColor clearColor];
+    _canvasView.opaque = self.isDebugMainScreen;
     _canvasView.fullScreenOpaque = self.isDebugMainScreen;
     _canvasView.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
     [hostView addSubview:_canvasView];

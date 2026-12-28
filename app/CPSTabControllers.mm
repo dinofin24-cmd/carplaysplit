@@ -520,7 +520,7 @@
                                                   set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"wirelessAndCameraFixEnabled"]; }];
 
     CPSSettingSection *audioSec = [CPSSettingSection sectionWithHeader:@"ÂM THANH VÔ-LĂNG & CARPLAY KHÔNG DÂY"
-                                                                footer:@"Chỉ gắn Mix+Duck cho App Bản đồ nên các phím Next/Prev/Play trên vô-lăng vẫn điều khiển YouTube/Spotify chuẩn zin."
+                                                                footer:@"Chỉ gắn MixWithOthers cho App Bản đồ (không ép dìm âm lượng nhạc), giữ nguyên âm lượng gốc 100% và các phím Next/Prev/Play trên vô-lăng."
                                                                   rows:@[audioRow, wireRow]];
 
     // Section 4: Excluded DRM & Diagnostics
