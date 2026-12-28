@@ -61,6 +61,10 @@
                                              selector:@selector(handleCarPlayConnectionChanged)
                                                  name:@"CarPlayIsConnectedDidChange"
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleMemoryWarning)
+                                                 name:UIApplicationDidReceiveMemoryWarningNotification
+                                               object:nil];
 
     __weak typeof(self) weakSelf = self;
     static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOff = 0, tokKillMaps = 0, tokHUDDemo = 0;
@@ -299,27 +303,22 @@ static float (*CPSGetBacklightFn(void))(void) {
     }
 }
 
-- (CPSSceneHost *)activeSceneHostForFBScene:(id)fbScene {
-    if (!fbScene || !self.rootWindow) return nil;
-    if (self.rootWindow.leftPane.sceneHost.scene == fbScene && self.rootWindow.leftPane.sceneHost.isActive) {
-        return self.rootWindow.leftPane.sceneHost;
+- (void)handleMemoryWarning {
+    CPSLog(@"POWER", @"SpringBoard received low-memory warning — purging caches & idle background maps");
+    [self.rootWindow.trafficHUDView clearSignImageCache];
+    [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:@"LOW_MEM"];
+    if ([CPSPreferences sharedInstance].deepMapFreezeEnabled) {
+        [self killBackgroundMapAppsNow];
     }
-    if (self.rootWindow.rightPane.sceneHost.scene == fbScene && self.rootWindow.rightPane.sceneHost.isActive) {
-        return self.rootWindow.rightPane.sceneHost;
-    }
-    return nil;
 }
 
 - (BOOL)isSceneActivelyHosted:(id)fbScene {
-    return ([self activeSceneHostForFBScene:fbScene] != nil);
+    return [CPSSceneHost isSceneRegisteredAsActive:fbScene];
 }
 
 - (void)applyProtectedOverrideIfNeededForScene:(id)fbScene mutableSettings:(id)mutableSettings {
-    CPSSceneHost *host = [self activeSceneHostForFBScene:fbScene];
-    if (!host || !mutableSettings) return;
-    [CPSSceneHost applyProtectedSettings:mutableSettings
-                             targetFrame:[host currentLogicalFrame]
-                             orientation:host.orientation];
+    if (!fbScene || !mutableSettings) return;
+    [CPSSceneHost applyRegisteredOverrideForScene:fbScene mutableSettings:mutableSettings];
 }
 
 - (void)rebuildHostedSetAndSync {
@@ -383,7 +382,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     // Deep-Freeze occluded background navigation maps (exempt active HUD source so alerts never stop!)
     NSMutableSet<NSString *> *navCandidates = [NSMutableSet setWithArray:@[
-        @"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", @"com.vietmap.live"
+        @"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", @"vn.vietmap.live", @"com.vietmap.live"
     ]];
     [navCandidates unionSet:self.usedNavBundlesThisSession];
 
@@ -739,7 +738,11 @@ static float (*CPSGetBacklightFn(void))(void) {
     self.carScreenTemporarilyUnavailable = YES;
     CPSLog(@"CARPLAY", @"CarPlay screen temporarily unavailable (Reverse / 360 Camera active)");
     if ([CPSPreferences sharedInstance].wirelessAndCameraFixEnabled) {
-        for (NSString *bid in [self.hostedBundleIDs copy]) {
+        NSSet<NSString *> *activeCopy = nil;
+        @synchronized (self.hostedBundleIDs) {
+            activeCopy = [self.hostedBundleIDs copy];
+        }
+        for (NSString *bid in activeCopy) {
             if (CPSIsMediaBundleID(bid)) {
                 [[CPSIPCBridge sharedInstance] sendCommand:@"CAM_ARM_RESUME" toBundleID:bid];
             }
@@ -755,7 +758,11 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     if ([CPSPreferences sharedInstance].wirelessAndCameraFixEnabled) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            for (NSString *bid in [self.hostedBundleIDs copy]) {
+            NSSet<NSString *> *activeCopy = nil;
+            @synchronized (self.hostedBundleIDs) {
+                activeCopy = [self.hostedBundleIDs copy];
+            }
+            for (NSString *bid in activeCopy) {
                 if (CPSIsMediaBundleID(bid)) {
                     [[CPSIPCBridge sharedInstance] sendCommand:@"CAM_RESUME" toBundleID:bid];
                 }

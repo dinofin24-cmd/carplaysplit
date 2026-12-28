@@ -93,8 +93,13 @@ static NSString *CPSBundleIDFromScene(id scene) {
         void (^origBlock)(id, id) = updater;
         __weak id weakSelf = self;
         void (^wrapped)(id, id) = ^(id mutSettings, id transCtx) {
-            origBlock(mutSettings, transCtx);
-            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:weakSelf mutableSettings:mutSettings];
+            if (origBlock) origBlock(mutSettings, transCtx);
+            @try {
+                id strongSelf = weakSelf;
+                if (strongSelf && mutSettings) {
+                    [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:strongSelf mutableSettings:mutSettings];
+                }
+            } @catch (__unused NSException *e) {}
         };
         %orig(wrapped);
         return;
@@ -108,8 +113,13 @@ static NSString *CPSBundleIDFromScene(id scene) {
         void (^origBlock)(id, id) = updater;
         __weak id weakSelf = self;
         void (^wrapped)(id, id) = ^(id mutSettings, id transCtx) {
-            origBlock(mutSettings, transCtx);
-            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:weakSelf mutableSettings:mutSettings];
+            if (origBlock) origBlock(mutSettings, transCtx);
+            @try {
+                id strongSelf = weakSelf;
+                if (strongSelf && mutSettings) {
+                    [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:strongSelf mutableSettings:mutSettings];
+                }
+            } @catch (__unused NSException *e) {}
         };
         %orig(wrapped, completion);
         return;
@@ -120,9 +130,14 @@ static NSString *CPSBundleIDFromScene(id scene) {
 - (void)updateSettings:(id)settings withTransitionContext:(id)context {
     if ([CPSPreferences sharedInstance].enabled && settings &&
         [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
-        id mut = [settings mutableCopy];
+        id mut = nil;
+        @try {
+            mut = [settings mutableCopy];
+            if (mut) {
+                [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:self mutableSettings:mut];
+            }
+        } @catch (__unused NSException *e) { mut = nil; }
         if (mut) {
-            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:self mutableSettings:mut];
             %orig(mut, context);
             return;
         }
@@ -133,9 +148,14 @@ static NSString *CPSBundleIDFromScene(id scene) {
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
     if ([CPSPreferences sharedInstance].enabled && settings &&
         [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
-        id mut = [settings mutableCopy];
+        id mut = nil;
+        @try {
+            mut = [settings mutableCopy];
+            if (mut) {
+                [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:self mutableSettings:mut];
+            }
+        } @catch (__unused NSException *e) { mut = nil; }
         if (mut) {
-            [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:self mutableSettings:mut];
             %orig(mut, context, completion);
             return;
         }
@@ -189,8 +209,13 @@ static NSString *CPSBundleIDFromScene(id scene) {
 
             [(UIView *)self addSubview:overlay];
         } else {
-            existing.frame = [(UIView *)self bounds];
-            [(UIView *)self bringSubviewToFront:existing];
+            CGRect targetB = [(UIView *)self bounds];
+            if (!CGRectEqualToRect(existing.frame, targetB)) {
+                existing.frame = targetB;
+            }
+            if ([(UIView *)self subviews].lastObject != existing) {
+                [(UIView *)self bringSubviewToFront:existing];
+            }
         }
     } else if (existing) {
         [existing removeFromSuperview];

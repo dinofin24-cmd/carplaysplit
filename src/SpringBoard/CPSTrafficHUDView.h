@@ -43,6 +43,13 @@
 /// Computes ideal bounding size (main frosted pill + optional bottom R411 lane pill) for containerBounds.
 - (CGSize)preferredPillSizeForContainerBounds:(CGRect)containerBounds;
 
+- (void)applyPreferencesSource:(CPSHUDSource)source
+               enabledSignMask:(uint32_t)mask
+                  laneGuidance:(BOOL)lanes
+                overspeedFlash:(BOOL)flash
+                      hudScale:(CGFloat)scale;
+
+- (void)clearSignImageCache;
 - (void)stopTimers;
 
 @end

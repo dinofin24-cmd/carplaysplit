@@ -21,6 +21,7 @@
 @property (nonatomic, strong) UIImageView *signImageView;
 @property (nonatomic, strong) UILabel *distancePillLabel;
 @property (nonatomic, assign) BOOL urgentStyle;
+@property (nonatomic, copy) NSString *cachedSignKey;
 @end
 
 @implementation CPSHUDAlertSlotView
@@ -45,11 +46,16 @@
 }
 
 - (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize scale:(CGFloat)scale compactScreen:(BOOL)compactScreen {
-    self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
-                                                      signSize,
-                                                      item.badgeValue,
-                                                      YES,
-                                                      item.exitVariant);
+    NSString *key = [NSString stringWithFormat:@"%ld|%ld|%d|%d",
+                     (long)item.signType, (long)item.badgeValue, item.exitVariant ? 1 : 0, (int)llround(signSize)];
+    if (![key isEqualToString:self.cachedSignKey] || !self.signImageView.image) {
+        self.cachedSignKey = key;
+        self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
+                                                          signSize,
+                                                          item.badgeValue,
+                                                          YES,
+                                                          item.exitVariant);
+    }
     self.urgentStyle = CPSHUDSignUsesUrgentDistancePill(item.signType);
 
     if (item.distanceMeters > 0) {
@@ -283,6 +289,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 @property (nonatomic, assign) BOOL flashPhase;
 @property (nonatomic, assign) BOOL isOverspeed;
 @property (nonatomic, assign) NSUInteger demoGeneration;
+@property (nonatomic, copy) NSString *cachedLimitSignKey;
 @end
 
 @implementation CPSTrafficHUDView
@@ -473,6 +480,35 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     if (fabs(_hudScale - clamped) < 0.005) return;
     _hudScale = clamped;
     [self applyVisualStateAnimated:YES];
+}
+
+- (void)applyPreferencesSource:(CPSHUDSource)source
+               enabledSignMask:(uint32_t)mask
+                  laneGuidance:(BOOL)lanes
+                overspeedFlash:(BOOL)flash
+                      hudScale:(CGFloat)scale {
+    uint32_t cleanMask = (mask & kCPSHUDSignMaskAll);
+    CGFloat clampedScale = MIN(MAX(scale > 0.0 ? scale : 1.0, 0.50), 2.00);
+    BOOL changed = (_configuredSource != source ||
+                    _enabledSignMask != cleanMask ||
+                    _laneGuidanceEnabled != lanes ||
+                    _overspeedFlashEnabled != flash ||
+                    fabs(_hudScale - clampedScale) >= 0.005);
+    _configuredSource = source;
+    _enabledSignMask = cleanMask;
+    _laneGuidanceEnabled = lanes;
+    _overspeedFlashEnabled = flash;
+    _hudScale = clampedScale;
+    if (changed || !self.limitSignView.image) {
+        [self applyVisualStateAnimated:NO];
+    }
+}
+
+- (void)clearSignImageCache {
+    self.cachedLimitSignKey = nil;
+    for (CPSHUDAlertSlotView *sv in self.slotViews) {
+        sv.cachedSignKey = nil;
+    }
 }
 
 - (CGFloat)effectiveHUDScaleForBounds:(CGRect)containerBounds {
@@ -706,7 +742,11 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     CGFloat signMainD = round((compactScreen ? 34.0 : 44.0) * sc);
     CGFloat slotSignD = round((compactScreen ? 24.0 : 31.0) * sc);
 
-    self.limitSignView.image = CPSRenderCurrentSpeedLimitSign(self.speedLimit, signMainD);
+    NSString *limKey = [NSString stringWithFormat:@"%ld|%d", (long)self.speedLimit, (int)llround(signMainD)];
+    if (![limKey isEqualToString:self.cachedLimitSignKey] || !self.limitSignView.image) {
+        self.cachedLimitSignKey = limKey;
+        self.limitSignView.image = CPSRenderCurrentSpeedLimitSign(self.speedLimit, signMainD);
+    }
     self.speedLabel.text = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
 
     BOOL showIdleSource = (self.speedKmh < 0 && !self.compactMode && !self.temporaryNotice.length);

@@ -414,10 +414,13 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
     NSInteger pct = (NSInteger)llround(snapped * 100.0);
     if (pct != self.lastPercent || !self.isCustomized) {
         [self applyBadgeStyleForScale:snapped customized:YES];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
+        [self performSelector:@selector(handleSliderCommit) withObject:nil afterDelay:0.18];
     }
 }
 
 - (void)handleSliderCommit {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     CGFloat snapped = [self snappedValue:self.scaleSlider.value];
     self.scaleSlider.value = (float)snapped;
     [self applyBadgeStyleForScale:snapped customized:YES];
@@ -425,6 +428,7 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
 }
 
 - (void)handleBadgeTap {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     if (!self.isCustomized) return;
     CGFloat def = MIN(MAX(self.defaultScale, 0.50), 1.50);
     self.scaleSlider.value = (float)def;

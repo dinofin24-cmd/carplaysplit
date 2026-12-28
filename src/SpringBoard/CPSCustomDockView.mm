@@ -23,6 +23,7 @@
 @property (nonatomic, strong) UIView *bottomDivider;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *appButtons;
 @property (nonatomic, strong) NSArray<CPSDockAppSlot *> *slots;
+@property (nonatomic, copy) NSArray<NSString *> *lastLoadedDockBundleIDs;
 @property (nonatomic, strong) UIButton *homeButton;
 @property (nonatomic, strong) NSSet<NSString *> *activeBundleIDs;
 @property (nonatomic, assign) BOOL splitVisible;
@@ -186,7 +187,11 @@ static UIImage *CPSDockIconForBundleID(NSString *bid) {
 }
 
 - (void)reloadPinnedAppsFromPreferences {
-    NSArray<NSString *> *wanted = [CPSPreferences sharedInstance].dockBundleIDs ?: @[];
+    NSArray<NSString *> *wanted = [[CPSPreferences sharedInstance].dockBundleIDs copy] ?: @[];
+    if (self.slots.count > 0 && self.lastLoadedDockBundleIDs && [self.lastLoadedDockBundleIDs isEqualToArray:wanted]) {
+        return;
+    }
+    self.lastLoadedDockBundleIDs = wanted;
 
     // Index all installed applications once so missing default IDs fall back gracefully to real installed apps
     NSMutableDictionary<NSString *, NSString *> *installedMap = [NSMutableDictionary dictionary];

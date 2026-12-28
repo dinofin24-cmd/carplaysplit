@@ -414,10 +414,13 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
     if (pct != self.lastPercent) {
         [self updateBadgeForValue:snapped];
         if (self.onLiveChange) self.onLiveChange(snapped);
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
+        [self performSelector:@selector(handleSliderCommit) withObject:nil afterDelay:0.18];
     }
 }
 
 - (void)handleSliderCommit {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     CGFloat snapped = [self snappedValue:self.slider.value];
     self.slider.value = (float)snapped;
     [self updateBadgeForValue:snapped];
@@ -425,6 +428,7 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
 }
 
 - (void)handleResetTap {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     CGFloat def = [self snappedValue:(float)self.defaultVal];
     self.slider.value = (float)def;
     [self updateBadgeForValue:def];

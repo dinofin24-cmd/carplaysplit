@@ -482,8 +482,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dockView.frame = dockF;
         }
 
+        BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
         self.leftPane.showCinemaFullButton = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.showCinemaFullButton = NO;
+        self.leftPane.dualSplitMode = isDual;
+        self.rightPane.dualSplitMode = isDual;
 
         BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
 
@@ -563,11 +566,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         BOOL showHUD = prefs.hudEnabled;
         self.trafficHUDView.hidden = !showHUD;
         if (showHUD) {
-            self.trafficHUDView.configuredSource = prefs.hudSource;
-            self.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
-            self.trafficHUDView.laneGuidanceEnabled = prefs.hudLaneGuidanceEnabled;
-            self.trafficHUDView.overspeedFlashEnabled = prefs.hudOverspeedFlashEnabled;
-            self.trafficHUDView.hudScale = prefs.hudScale;
+            [self.trafficHUDView applyPreferencesSource:prefs.hudSource
+                                        enabledSignMask:prefs.hudEnabledSignMask
+                                           laneGuidance:prefs.hudLaneGuidanceEnabled
+                                         overspeedFlash:prefs.hudOverspeedFlashEnabled
+                                               hudScale:prefs.hudScale];
             CGSize hsz = [self.trafficHUDView preferredPillSizeForContainerBounds:full];
             CGFloat cx = full.origin.x + full.size.width * prefs.hudPosX;
             CGFloat cy = full.origin.y + full.size.height * prefs.hudPosY;

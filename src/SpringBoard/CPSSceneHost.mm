@@ -3,6 +3,24 @@
 #import "CPSLogger.h"
 #import "CPSIPCBridge.h"
 #include <dlfcn.h>
+#include <math.h>
+
+@interface CPSActiveSceneSnapshot : NSObject
+@property (nonatomic, assign) CGRect logicalFrame;
+@property (nonatomic, assign) UIInterfaceOrientation orientation;
+@end
+
+@implementation CPSActiveSceneSnapshot
+@end
+
+static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
+    static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *dict = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dict = [NSMutableDictionary dictionary];
+    });
+    return dict;
+}
 
 @interface CPSSceneHost ()
 @property (nonatomic, copy, readwrite) NSString *bundleIdentifier;
@@ -13,6 +31,7 @@
 @property (nonatomic, assign, readwrite) BOOL isActive;
 
 @property (nonatomic, weak) UIView *containerView;
+@property (nonatomic, strong) UIView *scaleWrapperView;
 @property (nonatomic, assign) CGRect lastTargetFrame;
 @property (nonatomic, assign) CGRect lastLogicalFrame;
 @property (nonatomic, assign) CGRect originalSceneFrame;
@@ -22,6 +41,53 @@
 @end
 
 @implementation CPSSceneHost
+
++ (void)registerActiveScene:(id)scene logicalFrame:(CGRect)frame orientation:(UIInterfaceOrientation)orientation {
+    if (!scene) return;
+    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    @synchronized (reg) {
+        NSValue *key = [NSValue valueWithNonretainedObject:scene];
+        CPSActiveSceneSnapshot *snap = reg[key] ?: [[CPSActiveSceneSnapshot alloc] init];
+        snap.logicalFrame = frame;
+        snap.orientation = orientation;
+        reg[key] = snap;
+    }
+}
+
++ (void)unregisterActiveScene:(id)scene {
+    if (!scene) return;
+    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    @synchronized (reg) {
+        [reg removeObjectForKey:[NSValue valueWithNonretainedObject:scene]];
+    }
+}
+
++ (BOOL)isSceneRegisteredAsActive:(id)scene {
+    if (!scene) return NO;
+    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    @synchronized (reg) {
+        return (reg[[NSValue valueWithNonretainedObject:scene]] != nil);
+    }
+}
+
++ (void)applyRegisteredOverrideForScene:(id)scene mutableSettings:(id)mutableSettings {
+    if (!scene || !mutableSettings) return;
+    CGRect frame = CGRectZero;
+    UIInterfaceOrientation orient = UIInterfaceOrientationPortrait;
+    BOOL found = NO;
+    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    @synchronized (reg) {
+        CPSActiveSceneSnapshot *snap = reg[[NSValue valueWithNonretainedObject:scene]];
+        if (snap) {
+            frame = snap.logicalFrame;
+            orient = snap.orientation;
+            found = YES;
+        }
+    }
+    if (found) {
+        [self applyProtectedSettings:mutableSettings targetFrame:frame orientation:orient];
+    }
+}
 
 + (void)applyProtectedSettings:(id)s
                    targetFrame:(CGRect)targetFrame
@@ -67,6 +133,12 @@
         _activeTransactions = [NSMutableSet set];
     }
     return self;
+}
+
+- (void)dealloc {
+    if (_scene) {
+        [CPSSceneHost unregisterActiveScene:_scene];
+    }
 }
 
 - (CGRect)currentLogicalFrame {
@@ -489,9 +561,17 @@
         strongSelf.hostedView = presView;
         strongSelf.isActive = YES;
 
+        UIView *wrapper = [[UIView alloc] initWithFrame:strongSelf.containerView.bounds];
+        wrapper.backgroundColor = [UIColor blackColor];
+        wrapper.clipsToBounds = YES;
+        [strongSelf.containerView addSubview:wrapper];
+        strongSelf.scaleWrapperView = wrapper;
+
         presView.clipsToBounds = YES;
         presView.userInteractionEnabled = YES;
-        [strongSelf.containerView addSubview:presView];
+        presView.transform = CGAffineTransformIdentity;
+        presView.autoresizingMask = UIViewAutoresizingNone;
+        [wrapper addSubview:presView];
 
         [strongSelf updateLayoutForTargetFrame:strongSelf.containerView.bounds
                                    orientation:strongSelf.orientation
@@ -523,91 +603,98 @@
 
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     CGSize phoneSize = [UIScreen mainScreen].bounds.size;
-    CGFloat minPhoneW = MAX(375.0, MIN(phoneSize.width, phoneSize.height));
-    CGFloat maxSafeW = MAX(667.0, MAX(phoneSize.width, phoneSize.height));
+    CGFloat W = targetFrame.size.width;
+    CGFloat H = targetFrame.size.height;
+    CGFloat aspect = W / MAX(H, 1.0);
+    CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
+    CGFloat t = (userScale - 0.50) / 1.00; // 0.0 (50%) .. 0.5 (100%) .. 1.0 (150%)
 
     CGSize logicalSize = CGSizeZero;
     CGFloat effScale = 1.0;
     UIInterfaceOrientation applyOrient = orientation;
 
-    if (self.cinemaFullscreen && targetFrame.size.width >= targetFrame.size.height) {
-        // 1-Screen Full-Screen Cinema mode
-        CGFloat baseH = minPhoneW;
-        effScale = MAX(0.24, targetFrame.size.height / baseH);
-        CGFloat logicalW = MIN(maxSafeW, MAX(minPhoneW, round(targetFrame.size.width / effScale)));
-        effScale = targetFrame.size.width / logicalW;
-        CGFloat logicalH = MAX(260.0, round(targetFrame.size.height / effScale));
+    if (self.cinemaFullscreen && W >= H) {
+        // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 420000.0 : 680000.0;
+        CGFloat lh = round(480.0 - t * 200.0); // 480 (50%) -> 380 (100%) -> 280 (150%)
+        CGFloat lw = round(lh * aspect);
+        if (lw * lh > maxArea) {
+            CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
+            lw = MAX(320.0, round(lw * shrink));
+            lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
+        }
         CGFloat zoomMult = (self.cinemaZoomMode == CPSCinemaZoomFill115) ? 1.15 :
                            (self.cinemaZoomMode == CPSCinemaZoomUltra128) ? 1.28 : 1.0;
-        effScale *= zoomMult;
-        logicalSize = CGSizeMake(logicalW, logicalH);
+        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0)) * zoomMult;
+        logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
-    } else if (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] &&
-               targetFrame.size.width > targetFrame.size.height) {
-        // Optional YouTube iPad 2-Column mode (default OFF in prefs to save @3x RAM)
-        CGFloat aspect = targetFrame.size.width / MAX(targetFrame.size.height, 1.0);
-        CGFloat lw = (targetFrame.size.width < 460.0) ? 900.0 : 960.0;
-        CGFloat lh = MAX(600.0, MIN(760.0, round(lw / MAX(aspect, 0.5))));
-        effScale = MAX(0.20, MIN(targetFrame.size.width / lw, targetFrame.size.height / lh));
+    } else if (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] && W > H) {
+        // YouTube iPad 2-Column mode: ALWAYS matches exact car aspect ratio (zero left/right black bars even on 2.5:1 ultrawide!)
+        // Triggers 2-column layout (lw >= 840pt) while honoring per-app 50%-150% scale & @3x 4GB RAM ceiling
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 540000.0 : 800000.0;
+        CGFloat lwMin = 840.0;
+        CGFloat lwMax = MIN(1240.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
+        if (lwMax < lwMin + 40.0) lwMax = lwMin + 40.0;
+
+        CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
+        CGFloat lh = MAX(310.0, round(lw / MAX(aspect, 0.5)));
+        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (scalingMode == CPSScalingModeNativeResize) {
-        // Per-app UI Phone Scaling (50% .. 150%) + iPhone 11 Pro Max (@3x, 4GB RAM) GPU/VRAM Safety Ceiling
-        CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
-        CGFloat basePhoneW = (targetFrame.size.width < 220.0) ? 340.0 :
-                             (targetFrame.size.width < 340.0) ? 390.0 : minPhoneW;
+        // Zero-deadzone Per-App UI Phone Scaling (50% .. 150%) + strict 4GB RAM @3x Metal surface-area ceiling
+        // Geometric interpolation guarantees every 5% step visibly changes UI scale without breaking layout or blowing VRAM
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled
+            ? (self.dualSplitPane ? 290000.0 : 420000.0)
+            : (self.dualSplitPane ? 480000.0 : 680000.0);
+        CGFloat maxW = self.dualSplitPane ? 760.0 : 1080.0;
+        CGFloat maxH = prefs.gpu3xThermalCapEnabled
+            ? (self.dualSplitPane ? 620.0 : 680.0)
+            : 840.0;
 
-        CGFloat baseScale = MIN(targetFrame.size.width / basePhoneW, targetFrame.size.height / 440.0);
-        baseScale = MAX(0.32, MIN(baseScale, 1.0));
+        CGFloat lwMax = MIN(maxW, MIN(maxH * aspect, sqrt(maxArea * MAX(aspect, 0.25))));
+        CGFloat lwMin = MAX(290.0, 220.0 * aspect);
+        if (lwMax < lwMin) lwMax = lwMin;
 
-        CGFloat desiredScale = MAX(0.20, baseScale * userScale);
-        CGFloat lw = round(targetFrame.size.width / desiredScale);
-        CGFloat lh = round(targetFrame.size.height / desiredScale);
+        CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
+        CGFloat lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
 
-        // Floor for high zoom (125%-150%) so iOS UI layouts never squash/break
-        if (lw < 280.0) {
-            lw = 280.0;
-            desiredScale = targetFrame.size.width / lw;
-            lh = round(targetFrame.size.height / MAX(desiredScale, 0.05));
-        }
-        if (lh < 260.0) {
-            lh = 260.0;
-            desiredScale = targetFrame.size.height / lh;
-            lw = round(targetFrame.size.width / MAX(desiredScale, 0.05));
-        }
-
-        // Upper ceiling for zoomed-out (50%-75%) so @3x Metal render buffers stay safe on 4GB RAM
-        CGFloat maxLogicalH = prefs.gpu3xThermalCapEnabled ? 820.0 : 1050.0;
-        if (lw > maxSafeW) {
-            lw = maxSafeW;
-            desiredScale = targetFrame.size.width / lw;
-            lh = round(targetFrame.size.height / MAX(desiredScale, 0.05));
-        }
-        if (lh > maxLogicalH) {
-            lh = maxLogicalH;
-            desiredScale = targetFrame.size.height / lh;
-            lw = MAX(280.0, MIN(maxSafeW, round(targetFrame.size.width / MAX(desiredScale, 0.05))));
-        }
-
-        effScale = MIN(targetFrame.size.width / MAX(lw, 1.0), targetFrame.size.height / MAX(lh, 1.0));
+        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
         logicalSize = CGSizeMake(lw, lh);
     } else {
         // Aspect-Scale Fallback for fixed-layout apps
-        CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
         logicalSize = UIInterfaceOrientationIsLandscape(orientation)
             ? CGSizeMake(MAX(phoneSize.width, phoneSize.height), MIN(phoneSize.width, phoneSize.height))
             : CGSizeMake(MIN(phoneSize.width, phoneSize.height), MAX(phoneSize.width, phoneSize.height));
-        effScale = MIN(targetFrame.size.width / logicalSize.width, targetFrame.size.height / logicalSize.height) * userScale;
+        effScale = MIN(W / logicalSize.width, H / logicalSize.height) * userScale;
     }
 
+    CGRect prevLogical = self.lastLogicalFrame;
     self.lastLogicalFrame = CGRectMake(0, 0, logicalSize.width, logicalSize.height);
 
+    // Register override in thread-safe table BEFORE mutating FBScene so FrontBoard hooks always see the new frame
+    [CPSSceneHost registerActiveScene:self.scene logicalFrame:self.lastLogicalFrame orientation:applyOrient];
     [self mutateScene:self.scene logicalSize:logicalSize orientation:applyOrient foreground:YES];
 
-    self.hostedView.transform = CGAffineTransformIdentity;
-    self.hostedView.bounds = self.lastLogicalFrame;
-    self.hostedView.center = CGPointMake(targetFrame.size.width / 2.0, targetFrame.size.height / 2.0);
-    self.hostedView.transform = CGAffineTransformMakeScale(effScale, effScale);
+    // Apply transform ONLY to scaleWrapperView so _UIScenePresentationView always keeps identity transform
+    UIView *targetWrap = self.scaleWrapperView ?: self.hostedView;
+    targetWrap.transform = CGAffineTransformIdentity;
+    targetWrap.bounds = self.lastLogicalFrame;
+    targetWrap.center = CGPointMake(W * 0.5, H * 0.5);
+    targetWrap.transform = CGAffineTransformMakeScale(effScale, effScale);
+
+    if (self.scaleWrapperView) {
+        self.hostedView.transform = CGAffineTransformIdentity;
+        self.hostedView.frame = self.lastLogicalFrame;
+    }
+
+    if (!CGRectIsEmpty(prevLogical) &&
+        (fabs(prevLogical.size.width - logicalSize.width) >= 4.0 ||
+         fabs(prevLogical.size.height - logicalSize.height) >= 4.0)) {
+        CPSLog(@"SCALE", @"Resized %@ (user=%.0f%%, dual=%d, ytIPad=%d) -> logical=%@ scale=%.2f",
+               self.bundleIdentifier, userScale * 100.0, self.dualSplitPane ? 1 : 0,
+               self.youtubeIPad2ColMode ? 1 : 0, NSStringFromCGRect(self.lastLogicalFrame), effScale);
+    }
 }
 
 - (void)refreshPresenterAfterScreenReturn {
@@ -632,8 +719,15 @@
     CPSLog(@"SCENE", @"Detaching CPSSceneHost for %@", self.bundleIdentifier);
     self.isActive = NO;
 
+    id oldScene = self.scene;
+    if (oldScene) {
+        [CPSSceneHost unregisterActiveScene:oldScene];
+    }
+
     [self.hostedView removeFromSuperview];
     self.hostedView = nil;
+    [self.scaleWrapperView removeFromSuperview];
+    self.scaleWrapperView = nil;
 
     if (self.scenePresenter) {
         CPSSafeInvokeVoid(self.scenePresenter, @"deactivate");
@@ -641,7 +735,7 @@
         self.scenePresenter = nil;
     }
 
-    if (self.scene) {
+    if (oldScene) {
         CGRect restoreFrame = self.hasSavedOriginalFrame ? self.originalSceneFrame : [UIScreen mainScreen].bounds;
         BOOL keepFG = !sendToBackgroundIfNotFrontmost;
         if (sendToBackgroundIfNotFrontmost) {
@@ -651,7 +745,7 @@
                 keepFG = YES;
             }
         }
-        [self mutateScene:self.scene logicalSize:restoreFrame.size orientation:UIInterfaceOrientationPortrait foreground:keepFG];
+        [self mutateScene:oldScene logicalSize:restoreFrame.size orientation:UIInterfaceOrientationPortrait foreground:keepFG];
     }
 
     self.scene = nil;

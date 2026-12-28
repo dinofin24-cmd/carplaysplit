@@ -36,8 +36,11 @@
 @property (nonatomic, assign) BOOL cinemaFullscreen;
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) BOOL youtubeIPad2ColMode;
+@property (nonatomic, assign) BOOL dualSplitPane;
 
-// Shared helper for SpringBoard hooks to enforce hosted scene settings
+// Shared thread-safe helpers for SpringBoard FBScene hooks
++ (BOOL)isSceneRegisteredAsActive:(id)scene;
++ (void)applyRegisteredOverrideForScene:(id)scene mutableSettings:(id)mutableSettings;
 + (void)applyProtectedSettings:(id)mutableSettings
                    targetFrame:(CGRect)targetFrame
                    orientation:(UIInterfaceOrientation)orientation;

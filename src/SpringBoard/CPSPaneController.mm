@@ -115,6 +115,7 @@
     self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
                                           self.showCinemaFullButton &&
                                           [bundleID isEqualToString:@"com.google.ios.youtube"]);
+    self.sceneHost.dualSplitPane = self.dualSplitMode;
 
     [self.sceneHost attachToContainerView:self.contentContainer targetFrame:self.contentContainer.bounds];
     [self.view bringSubviewToFront:self.switchButton];
@@ -154,6 +155,7 @@
                                               self.showCinemaFullButton &&
                                               !self.sceneHost.cinemaFullscreen &&
                                               [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
+        self.sceneHost.dualSplitPane = self.dualSplitMode;
         [self.sceneHost updateLayoutForTargetFrame:self.contentContainer.bounds
                                        orientation:self.orientation
                                          zoomScale:self.zoomScale
