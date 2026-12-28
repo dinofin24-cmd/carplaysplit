@@ -215,7 +215,7 @@ static float (*CPSGetBacklightFn(void))(void) {
     }
 
     BOOL connected = [CPSDisplayHelper isCarPlayConnected];
-    [self publishCarPlayActiveDarwinFlag:connected];
+    [self publishCarPlayActiveDarwinFlag:(connected || self.debugSimulatorActive)];
 
     if (connected) {
         self.debugSimulatorActive = NO;
@@ -767,8 +767,10 @@ static float (*CPSGetBacklightFn(void))(void) {
 - (void)ipcBridgeDidReceiveKeyboardFocusForBundleID:(NSString *)bundleID previewText:(NSString *)text {
     if (![CPSPreferences sharedInstance].onCarKeyboardEnabled || !self.rootWindow) return;
     if (![self isBundleIDHostedOnCarPlay:bundleID]) return;
+    [[CPSIPCBridge sharedInstance] sendCommand:@"CARPLAY_HOSTED|1" toBundleID:bundleID];
     NSString *appName = [self.rootWindow.leftPane.bundleIdentifier isEqualToString:bundleID]
         ? self.rootWindow.leftPane.displayName : self.rootWindow.rightPane.displayName;
+    CPSLog(@"KB", @"Auto-opening on-car keyboard for %@ (%@)", appName ?: bundleID, bundleID);
     [self.rootWindow showKeyboardForBundleID:bundleID appName:appName previewText:text];
 }
 
@@ -777,7 +779,10 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID {
-    [self.rootWindow hideKeyboard];
+    if (!self.rootWindow) return;
+    if (!bundleID.length || [self.rootWindow.keyboardView.targetBundleID isEqualToString:bundleID]) {
+        [self.rootWindow hideKeyboard];
+    }
 }
 
 - (void)ipcBridgeDidReceiveMediaStateForBundleID:(NSString *)bundleID isPlaying:(BOOL)isPlaying title:(NSString *)title {

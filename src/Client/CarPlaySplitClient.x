@@ -530,8 +530,20 @@ static void CPSHandleCameraReturnResume(void) {
 
 #pragma mark - On-Car Keyboard Client Responder Bridge
 
+static NSTimeInterval gLastKBFocusTS = 0;
+static NSUInteger gKBBlurGen = 0;
+
+static void CPSQueryPrefsFromSpringBoard(void);
+static void CPSStartClientUDPBridge(void);
+
 static UIResponder *CPSResolveEditableResponder(id candidate) {
     if (![candidate isKindOfClass:[UIResponder class]]) return nil;
+    if ([candidate isKindOfClass:[UISearchBar class]]) {
+        UISearchBar *sb = (UISearchBar *)candidate;
+        if ([sb respondsToSelector:@selector(searchTextField)] && sb.searchTextField) {
+            return sb.searchTextField;
+        }
+    }
     if ([candidate isKindOfClass:[UITextField class]]) return (UIResponder *)candidate;
     if ([candidate isKindOfClass:[UITextView class]]) {
         return ((UITextView *)candidate).isEditable ? (UIResponder *)candidate : nil;
@@ -540,22 +552,104 @@ static UIResponder *CPSResolveEditableResponder(id candidate) {
         id del = CPSSafeInvoke(candidate, @"delegate");
         if ([del isKindOfClass:[UITextField class]]) return (UIResponder *)del;
         if ([del isKindOfClass:[UITextView class]] && ((UITextView *)del).isEditable) return (UIResponder *)del;
+        if ([del isKindOfClass:[UISearchBar class]]) {
+            UISearchBar *sb = (UISearchBar *)del;
+            if ([sb respondsToSelector:@selector(searchTextField)] && sb.searchTextField) return sb.searchTextField;
+        }
     }
     if ([candidate isKindOfClass:[UIView class]]) {
         UIView *cur = ((UIView *)candidate).superview;
         for (int i = 0; cur && i < 6; i++, cur = cur.superview) {
             if ([cur isKindOfClass:[UITextField class]]) return cur;
             if ([cur isKindOfClass:[UITextView class]] && ((UITextView *)cur).isEditable) return cur;
+            if ([cur isKindOfClass:[UISearchBar class]]) {
+                UISearchBar *sb = (UISearchBar *)cur;
+                if ([sb respondsToSelector:@selector(searchTextField)] && sb.searchTextField) return sb.searchTextField;
+            }
         }
     }
-    if ([candidate conformsToProtocol:@protocol(UIKeyInput)]) return (UIResponder *)candidate;
+    if ([candidate conformsToProtocol:@protocol(UIKeyInput)] || [candidate conformsToProtocol:@protocol(UITextInput)]) {
+        return (UIResponder *)candidate;
+    }
+    return nil;
+}
+
+static UIResponder *CPSFindFirstResponderInView(UIView *v, NSInteger depth) {
+    if (!v || v.hidden || v.alpha < 0.01 || depth > 14) return nil;
+    if (v.isFirstResponder) {
+        UIResponder *ed = CPSResolveEditableResponder(v);
+        if (ed) return ed;
+    }
+    for (UIView *sub in v.subviews) {
+        UIResponder *found = CPSFindFirstResponderInView(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIResponder *CPSFindActiveEditableResponder(void) {
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.hidden) continue;
+            id fr = CPSSafeInvoke(w, @"firstResponder");
+            if (fr) {
+                UIResponder *ed = CPSResolveEditableResponder(fr);
+                if (ed) return ed;
+            }
+            UIResponder *walked = CPSFindFirstResponderInView(w, 0);
+            if (walked) return walked;
+        }
+    }
     return nil;
 }
 
 static NSString *CPSCurrentTextOfResponder(UIResponder *r) {
     if ([r isKindOfClass:[UITextField class]]) return ((UITextField *)r).text ?: @"";
     if ([r isKindOfClass:[UITextView class]]) return ((UITextView *)r).text ?: @"";
+    if ([r respondsToSelector:@selector(text)]) {
+        id t = CPSSafeInvoke(r, @"text");
+        if ([t isKindOfClass:[NSString class]]) return (NSString *)t;
+    }
     return @"";
+}
+
+static void CPSEmitKeyboardFocusForResponder(UIResponder *candidate) {
+    if (!gMyBundleID.length) return;
+    UIResponder *editable = CPSResolveEditableResponder(candidate) ?: CPSFindActiveEditableResponder();
+    if (!editable) return;
+
+    if (gClientListenPort <= 1024) {
+        CPSStartClientUDPBridge();
+    }
+    if (gClientListenPort <= 1024) return;
+
+    gFocusedKeyInput = editable;
+    gLastKBFocusTS = CACurrentMediaTime();
+    gKBBlurGen++;
+
+    // Always send KB_FOCUS to SpringBoard; SpringBoard authoritatively checks whether this bundle is hosted
+    // in CarPlay / Full-Screen Simulator AND whether On-Car Keyboard is enabled.
+    NSString *txt = [CPSCurrentTextOfResponder(editable) stringByReplacingOccurrencesOfString:@"|" withString:@" "];
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard,
+                     [NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", gMyBundleID, gClientListenPort, txt]);
+}
+
+static void CPSScheduleKeyboardBlurIfIdle(void) {
+    NSUInteger gen = ++gKBBlurGen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gKBBlurGen != gen) return;
+        if ((CACurrentMediaTime() - gLastKBFocusTS) < 0.35) return;
+        UIResponder *stillActive = CPSFindActiveEditableResponder();
+        if (stillActive) {
+            gFocusedKeyInput = stillActive;
+            return;
+        }
+        gFocusedKeyInput = nil;
+        if (gMyBundleID.length) {
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"KB_BLUR|%@", gMyBundleID]);
+        }
+    });
 }
 
 static void CPSNotifyResponderChanged(UIResponder *r) {
@@ -585,8 +679,10 @@ static void CPSNotifyResponderChanged(UIResponder *r) {
 }
 
 static void CPSApplyKeyboardCommand(NSString *cmd) {
-    UIResponder *r = gFocusedKeyInput;
+    UIResponder *r = gFocusedKeyInput ?: CPSFindActiveEditableResponder();
     if (!r) return;
+    gFocusedKeyInput = r;
+
     if ([cmd hasPrefix:@"KB_INS|"]) {
         NSString *ins = [cmd substringFromIndex:7];
         if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
@@ -599,11 +695,20 @@ static void CPSApplyKeyboardCommand(NSString *cmd) {
     } else if ([cmd isEqualToString:@"KB_BS"]) {
         if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
             [(id<UIKeyInput>)r deleteBackward];
+        } else if ([r isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)r;
+            if (tf.text.length > 0) tf.text = [tf.text substringToIndex:tf.text.length - 1];
         }
         CPSNotifyResponderChanged(r);
     } else if ([cmd isEqualToString:@"KB_CLEAR"]) {
-        if ([r isKindOfClass:[UITextField class]]) ((UITextField *)r).text = @"";
-        else if ([r isKindOfClass:[UITextView class]]) ((UITextView *)r).text = @"";
+        if ([r isKindOfClass:[UITextField class]]) {
+            ((UITextField *)r).text = @"";
+        } else if ([r isKindOfClass:[UITextView class]]) {
+            ((UITextView *)r).text = @"";
+        } else if ([r conformsToProtocol:@protocol(UIKeyInput)]) {
+            id<UIKeyInput> ki = (id<UIKeyInput>)r;
+            for (int i = 0; i < 64 && ki.hasText; i++) [ki deleteBackward];
+        }
         CPSNotifyResponderChanged(r);
     } else if ([cmd isEqualToString:@"KB_RET"]) {
         if ([r isKindOfClass:[UITextField class]]) {
@@ -751,16 +856,19 @@ static void CPSStartClientUDPBridge(void) {
     dispatch_resume(gClientReadSource);
 
     // Query initial state from SpringBoard over the same socket so SpringBoard learns our port
-    if (gClientListenPort > 1024 && gMyBundleID.length) {
-        struct sockaddr_in sbAddr;
-        memset(&sbAddr, 0, sizeof(sbAddr));
-        sbAddr.sin_family = AF_INET;
-        sbAddr.sin_port = htons(kCPSUDPPortSpringBoard);
-        sbAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        NSString *q = [NSString stringWithFormat:@"PREFS?|%@|%u", gMyBundleID, gClientListenPort];
-        NSData *qd = [q dataUsingEncoding:NSUTF8StringEncoding];
-        sendto(gClientListenFD, qd.bytes, qd.length, MSG_DONTWAIT, (const struct sockaddr *)&sbAddr, sizeof(sbAddr));
-    }
+    CPSQueryPrefsFromSpringBoard();
+}
+
+static void CPSQueryPrefsFromSpringBoard(void) {
+    if (gClientListenFD < 0 || gClientListenPort <= 1024 || !gMyBundleID.length) return;
+    struct sockaddr_in sbAddr;
+    memset(&sbAddr, 0, sizeof(sbAddr));
+    sbAddr.sin_family = AF_INET;
+    sbAddr.sin_port = htons(kCPSUDPPortSpringBoard);
+    sbAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    NSString *q = [NSString stringWithFormat:@"PREFS?|%@|%u", gMyBundleID, gClientListenPort];
+    NSData *qd = [q dataUsingEncoding:NSUTF8StringEncoding];
+    sendto(gClientListenFD, qd.bytes, qd.length, MSG_DONTWAIT, (const struct sockaddr *)&sbAddr, sizeof(sbAddr));
 }
 
 #pragma mark - Client Hooks
@@ -939,14 +1047,16 @@ static void CPSStartClientUDPBridge(void) {
 
 - (BOOL)becomeFirstResponder {
     BOOL ok = %orig;
-    if (ok && gTweakEnabled && gIsHostedInCarPlay && gOnCarKBEnabled && gClientListenPort > 1024) {
-        UIResponder *editable = CPSResolveEditableResponder(self);
-        if (editable) {
-            gFocusedKeyInput = editable;
-            NSString *txt = [CPSCurrentTextOfResponder(editable) stringByReplacingOccurrencesOfString:@"|" withString:@" "];
-            CPSSendUDPPacket(kCPSUDPPortSpringBoard,
-                             [NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", gMyBundleID, gClientListenPort, txt]);
+    UIResponder *editable = CPSResolveEditableResponder(self);
+    if (!ok && editable && [self isKindOfClass:[UIView class]]) {
+        UIWindow *win = ((UIView *)self).window;
+        if (win && !win.isKeyWindow) {
+            [win makeKeyWindow];
+            ok = %orig;
         }
+    }
+    if (ok && editable) {
+        CPSEmitKeyboardFocusForResponder(editable);
     }
     return ok;
 }
@@ -954,8 +1064,8 @@ static void CPSStartClientUDPBridge(void) {
 - (BOOL)resignFirstResponder {
     BOOL wasTarget = (gFocusedKeyInput != nil && (self == gFocusedKeyInput || CPSResolveEditableResponder(self) == gFocusedKeyInput));
     BOOL ok = %orig;
-    if (ok && wasTarget && gIsHostedInCarPlay) {
-        CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"KB_BLUR|%@", gMyBundleID]);
+    if (ok && wasTarget) {
+        CPSScheduleKeyboardBlurIfIdle();
     }
     return ok;
 }
@@ -1040,18 +1150,32 @@ static void CPSStartClientUDPBridge(void) {
         CPSStartClientUDPBridge();
         CPSSyncHUDCollectorTimer();
 
-        static int sClientPrefsTok = 0;
+        // Redundant UIKit observers catch custom search bars (YouTube, Google Maps, Vietmap, Safari WKWebView, Flutter)
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+            CPSEmitKeyboardFocusForResponder(n.object);
+        }];
+        [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+            CPSEmitKeyboardFocusForResponder(n.object);
+        }];
+        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CPSEmitKeyboardFocusForResponder(CPSFindActiveEditableResponder());
+            });
+        }];
+        [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            CPSScheduleKeyboardBlurIfIdle();
+        }];
+        [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            CPSScheduleKeyboardBlurIfIdle();
+        }];
+
+        static int sClientPrefsTok = 0, sCarPlayActiveTok = 0;
         notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
-            if (gClientListenFD >= 0 && gClientListenPort > 1024 && gMyBundleID.length) {
-                struct sockaddr_in sbAddr;
-                memset(&sbAddr, 0, sizeof(sbAddr));
-                sbAddr.sin_family = AF_INET;
-                sbAddr.sin_port = htons(kCPSUDPPortSpringBoard);
-                sbAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                NSString *q = [NSString stringWithFormat:@"PREFS?|%@|%u", gMyBundleID, gClientListenPort];
-                NSData *qd = [q dataUsingEncoding:NSUTF8StringEncoding];
-                sendto(gClientListenFD, qd.bytes, qd.length, MSG_DONTWAIT, (const struct sockaddr *)&sbAddr, sizeof(sbAddr));
-            }
+            CPSQueryPrefsFromSpringBoard();
+        });
+        notify_register_dispatch(kCPSDarwinCarPlayActive, &sCarPlayActiveTok, dispatch_get_main_queue(), ^(__unused int t) {
+            CPSQueryPrefsFromSpringBoard();
         });
 
         if (gIsHUDCandidate) {

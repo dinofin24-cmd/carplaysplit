@@ -666,6 +666,14 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)showKeyboardForBundleID:(NSString *)bundleID appName:(NSString *)appName previewText:(NSString *)text {
+    CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
+    CGRect usable = [self usableRectForFullBounds:full dockFrameOut:NULL];
+    CGFloat kbH = MIN(usable.size.height * 0.54, 210.0);
+    self.keyboardView.frame = CGRectMake(usable.origin.x + 8.0,
+                                         CGRectGetMaxY(usable) - kbH - 6.0,
+                                         MAX(200.0, usable.size.width - 16.0),
+                                         kbH);
+
     self.keyboardView.targetBundleID = bundleID;
     self.keyboardTargetName = appName ?: bundleID;
     [self.keyboardView updateTargetName:self.keyboardTargetName previewText:text];
