@@ -1,8 +1,6 @@
 #import "CPSPaneController.h"
 #import "CPSPreferences.h"
 
-static const CGFloat kCPSPaneHeaderHeight = 28.0;
-
 @interface CPSPaneController ()
 @property (nonatomic, assign, readwrite) CPSPaneSide side;
 @property (nonatomic, copy, readwrite) NSString *bundleIdentifier;
@@ -10,14 +8,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 @property (nonatomic, strong, readwrite) UIView *view;
 @property (nonatomic, strong, readwrite) CPSSceneHost *sceneHost;
 
-@property (nonatomic, strong) UIView *headerBar;
-@property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *switchButton;
-@property (nonatomic, strong) UIButton *keyboardButton;
-@property (nonatomic, strong) UIButton *cinemaButton;
-@property (nonatomic, strong) UIButton *rotateButton;
-@property (nonatomic, strong) UIButton *scaleButton;
-@property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIView *contentContainer;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIButton *pickAppButton;
@@ -39,15 +30,6 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     return self;
 }
 
-- (UIButton *)makeHeaderBtn:(NSString *)symbol action:(SEL)action tint:(UIColor *)tint {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightSemibold];
-    [btn setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg] forState:UIControlStateNormal];
-    btn.tintColor = tint ?: [UIColor whiteColor];
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return btn;
-}
-
 - (void)buildViews {
     _view = [[UIView alloc] initWithFrame:CGRectZero];
     _view.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.97];
@@ -56,30 +38,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     _view.layer.borderWidth = 1.0;
     _view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
 
-    _headerBar = [[UIView alloc] initWithFrame:CGRectZero];
-    _headerBar.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.95];
-    [_view addSubview:_headerBar];
-
-    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-    _titleLabel.textColor = [UIColor whiteColor];
-    _titleLabel.text = (_side == CPSPaneSideLeft) ? @"Khung Trái" : @"Khung Phải";
-    [_headerBar addSubview:_titleLabel];
-
-    _switchButton = [self makeHeaderBtn:@"square.grid.2x2" action:@selector(handleSwitch) tint:[UIColor systemCyanColor]];
-    _keyboardButton = [self makeHeaderBtn:@"keyboard" action:@selector(handleKeyboard) tint:[UIColor whiteColor]];
-    _cinemaButton = [self makeHeaderBtn:@"arrow.up.left.and.arrow.down.right" action:@selector(handleCinema) tint:[UIColor systemGreenColor]];
-    _rotateButton = [self makeHeaderBtn:@"rotate.right" action:@selector(handleRotate) tint:[UIColor whiteColor]];
-    _scaleButton = [self makeHeaderBtn:@"aspectratio" action:@selector(handleScale) tint:[UIColor whiteColor]];
-    _closeButton = [self makeHeaderBtn:@"xmark.circle.fill" action:@selector(handleClose) tint:[UIColor systemRedColor]];
-
-    [_headerBar addSubview:_switchButton];
-    [_headerBar addSubview:_keyboardButton];
-    [_headerBar addSubview:_cinemaButton];
-    [_headerBar addSubview:_rotateButton];
-    [_headerBar addSubview:_scaleButton];
-    [_headerBar addSubview:_closeButton];
-
+    // Full-height hosted app container (no cluttered top header bar)
     _contentContainer = [[UIView alloc] initWithFrame:CGRectZero];
     _contentContainer.backgroundColor = [UIColor blackColor];
     _contentContainer.clipsToBounds = YES;
@@ -115,6 +74,22 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     UITapGestureRecognizer *focusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleFocus:)];
     focusTap.cancelsTouchesInView = NO;
     [_contentContainer addGestureRecognizer:focusTap];
+
+    // Single floating Switch App button anchored to the top-right corner of each pane
+    _switchButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold];
+    [_switchButton setImage:[UIImage systemImageNamed:@"square.grid.2x2.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+    _switchButton.tintColor = [UIColor colorWithRed:0.56 green:0.90 blue:1.0 alpha:0.98];
+    _switchButton.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.13 alpha:0.74];
+    _switchButton.layer.borderWidth = 1.0;
+    _switchButton.layer.borderColor = [UIColor colorWithRed:0.42 green:0.76 blue:1.0 alpha:0.58].CGColor;
+    _switchButton.clipsToBounds = YES;
+    [_switchButton addTarget:self action:@selector(handleSwitch) forControlEvents:UIControlEventTouchUpInside];
+
+    UILongPressGestureRecognizer *closeLP = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleSwitchLongPress:)];
+    closeLP.minimumPressDuration = 0.55;
+    [_switchButton addGestureRecognizer:closeLP];
+    [_view addSubview:_switchButton];
 }
 
 - (void)loadApplicationWithBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
@@ -126,7 +101,6 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 
     self.bundleIdentifier = bundleID;
     self.displayName = displayName.length ? displayName : bundleID;
-    self.titleLabel.text = self.displayName;
     self.statusLabel.hidden = NO;
     self.pickAppButton.hidden = YES;
     self.retryButton.hidden = YES;
@@ -143,6 +117,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
                                           [bundleID isEqualToString:@"com.google.ios.youtube"]);
 
     [self.sceneHost attachToContainerView:self.contentContainer targetFrame:self.contentContainer.bounds];
+    [self.view bringSubviewToFront:self.switchButton];
 }
 
 - (void)updateFrame:(CGRect)frame {
@@ -152,50 +127,23 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 
     CGFloat w = frame.size.width;
     CGFloat h = frame.size.height;
-    CGFloat headerH = self.headerHidden ? 0.0 : kCPSPaneHeaderHeight;
 
-    self.headerBar.hidden = self.headerHidden;
-    self.headerBar.frame = CGRectMake(0, 0, w, headerH);
+    self.contentContainer.frame = CGRectMake(0, 0, w, h);
 
-    if (!self.headerHidden && w > 0) {
-        CGFloat btnW = (w < 220.0) ? 23.0 : 26.0;
-        CGFloat rightX = w - 3.0;
-
-        self.closeButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-        rightX -= btnW;
-
-        self.scaleButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-        rightX -= btnW;
-
-        self.rotateButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-        rightX -= btnW;
-
-        if (self.showCinemaFullButton && [CPSPreferences sharedInstance].cinemaFullscreenEnabled) {
-            self.cinemaButton.hidden = NO;
-            self.cinemaButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-            rightX -= btnW;
-        } else {
-            self.cinemaButton.hidden = YES;
-        }
-
-        if ([CPSPreferences sharedInstance].onCarKeyboardEnabled) {
-            self.keyboardButton.hidden = NO;
-            self.keyboardButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-            rightX -= btnW;
-        } else {
-            self.keyboardButton.hidden = YES;
-        }
-
-        self.switchButton.frame = CGRectMake(rightX - btnW, 0, btnW, headerH);
-        rightX -= (btnW + 3.0);
-
-        self.titleLabel.frame = CGRectMake(7.0, 0, MAX(0, rightX - 7.0), headerH);
+    // Single Switch App button pinned at top-right corner of the pane
+    self.switchButton.hidden = self.headerHidden;
+    if (!self.headerHidden && w > 24.0 && h > 24.0) {
+        BOOL compact = (MIN(w, h) < 260.0);
+        CGFloat btnSz = compact ? 26.0 : 30.0;
+        CGFloat inset = compact ? 5.0 : 6.0;
+        self.switchButton.frame = CGRectMake(MAX(inset, w - btnSz - inset), inset, btnSz, btnSz);
+        self.switchButton.layer.cornerRadius = btnSz * 0.5;
+        [self.view bringSubviewToFront:self.switchButton];
     }
 
-    self.contentContainer.frame = CGRectMake(0, headerH, w, MAX(0, h - headerH));
     CGFloat cw = self.contentContainer.bounds.size.width;
     CGFloat ch = self.contentContainer.bounds.size.height;
-    self.statusLabel.frame = CGRectMake(10.0, MAX(12.0, ch * 0.30), MAX(0, cw - 20.0), 36.0);
+    self.statusLabel.frame = CGRectMake(10.0, MAX(14.0, ch * 0.34), MAX(0, cw - 20.0), 36.0);
     CGFloat pickW = MIN(MAX(112.0, cw - 28.0), 156.0);
     self.pickAppButton.frame = CGRectMake((cw - pickW) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, pickW, 34.0);
     self.retryButton.frame = CGRectMake((cw - 96.0) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, 96.0, 32.0);
@@ -233,8 +181,6 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 - (void)toggleScalingMode {
     self.scalingMode = (self.scalingMode == CPSScalingModeNativeResize)
         ? CPSScalingModeAspectScale : CPSScalingModeNativeResize;
-    self.scaleButton.tintColor = (self.scalingMode == CPSScalingModeNativeResize)
-        ? [UIColor whiteColor] : [UIColor systemYellowColor];
     [self.sceneHost updateLayoutForTargetFrame:self.contentContainer.bounds
                                    orientation:self.orientation
                                      zoomScale:self.zoomScale
@@ -251,6 +197,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
 
 - (void)refreshAfterScreenReturn {
     [self.sceneHost refreshPresenterAfterScreenReturn];
+    [self.view bringSubviewToFront:self.switchButton];
 }
 
 - (void)teardown {
@@ -261,11 +208,11 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.headerHidden = NO;
     self.bundleIdentifier = nil;
     self.displayName = nil;
-    self.titleLabel.text = (self.side == CPSPaneSideLeft) ? @"Khung Trái" : @"Khung Phải";
     self.statusLabel.hidden = NO;
     self.pickAppButton.hidden = NO;
     self.retryButton.hidden = YES;
     self.statusLabel.text = (self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống";
+    [self.view bringSubviewToFront:self.switchButton];
 }
 
 #pragma mark - Actions
@@ -282,20 +229,12 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     }
 }
 
-- (void)handleCinema {
-    if ([self.delegate respondsToSelector:@selector(paneControllerDidRequestCinemaFullscreen:)]) {
-        [self.delegate paneControllerDidRequestCinemaFullscreen:self];
+- (void)handleSwitchLongPress:(UILongPressGestureRecognizer *)lp {
+    if (lp.state != UIGestureRecognizerStateBegan) return;
+    if (self.bundleIdentifier.length) {
+        [self handleClose];
     }
 }
-
-- (void)handleKeyboard {
-    if ([self.delegate respondsToSelector:@selector(paneControllerDidRequestKeyboard:)]) {
-        [self.delegate paneControllerDidRequestKeyboard:self];
-    }
-}
-
-- (void)handleRotate { [self toggleOrientation]; }
-- (void)handleScale { [self toggleScalingMode]; }
 
 - (void)handleRetry {
     if (self.bundleIdentifier.length) {
@@ -326,6 +265,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.statusLabel.hidden = YES;
     self.pickAppButton.hidden = YES;
     self.retryButton.hidden = YES;
+    [self.view bringSubviewToFront:self.switchButton];
 }
 
 - (void)sceneHostDidInvalidate:(CPSSceneHost *)host {
@@ -333,6 +273,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     self.pickAppButton.hidden = YES;
     self.statusLabel.text = [NSString stringWithFormat:@"%@ đã đóng hoặc chưa sẵn sàng", self.displayName ?: @"Ứng dụng"];
     self.retryButton.hidden = NO;
+    [self.view bringSubviewToFront:self.switchButton];
 }
 
 @end
