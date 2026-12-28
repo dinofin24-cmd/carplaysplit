@@ -14,11 +14,17 @@
 - (void)setAllHUDSignsEnabled:(BOOL)enabled;
 - (void)resetHUDPositionToDefault;
 
+- (CGFloat)effectiveContentScaleForBundleID:(NSString *)bundleID;
+- (BOOL)hasCustomContentScaleForBundleID:(NSString *)bundleID;
+- (void)setCustomContentScale:(CGFloat)scale forBundleID:(NSString *)bundleID; // <= 0 clears custom override
+- (void)resetAllPerAppContentScales;
+
 // Core Split & Layout (Optimized defaults for iPhone 11 / 11 Pro Max)
 @property (nonatomic, assign) BOOL enabled;                          // YES
 @property (nonatomic, assign) CPSLayoutMode defaultLayoutMode;       // HybridLeftNative (lightest RAM!)
 @property (nonatomic, assign) CGFloat defaultSplitRatio;             // 0.50 (25%..75%)
-@property (nonatomic, assign) CGFloat contentScale;                  // 0.85 (0.75 / 0.85 / 1.0)
+@property (nonatomic, assign) CGFloat contentScale;                  // 0.50 .. 1.50 (default 1.00 = 100%)
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *perAppContentScales; // bundleID -> 0.50..1.50
 @property (nonatomic, assign) BOOL preferNativeSceneResize;          // YES
 @property (nonatomic, copy) NSString *defaultLeftBundleID;           // com.google.ios.youtube
 @property (nonatomic, copy) NSString *defaultRightBundleID;          // com.google.Maps
@@ -46,6 +52,7 @@
 @property (nonatomic, assign) CPSHUDSource hudSource;                  // CPSHUDSourceAuto
 @property (nonatomic, assign) CGFloat hudPosX;                         // 0.0 .. 1.0 (default 0.50)
 @property (nonatomic, assign) CGFloat hudPosY;                         // 0.0 .. 1.0 (default 0.08)
+@property (nonatomic, assign) CGFloat hudScale;                        // 0.50 .. 2.00 (50% .. 200%, default 1.00)
 @property (nonatomic, assign) BOOL hudDebugLogEnabled;                 // NO (diagnostic log for Vietmap/GOFA/Waze)
 @property (nonatomic, assign) uint32_t hudEnabledSignMask;             // 0xFFFF (all 16 QCVN signs ON by default)
 @property (nonatomic, assign) BOOL hudLaneGuidanceEnabled;             // YES (R411 lane bar below HUD)

@@ -40,18 +40,26 @@
         }
     }];
 
-    CPSSettingRow *scaleRow = [CPSSettingRow segmentRow:@"Tỷ lệ thu phóng nội dung"
-                                                 titles:@[@"Thu 75%", @"Chuẩn 85%", @"Gốc 100%"]
-                                                    get:^NSInteger {
-        CGFloat s = [CPSPreferences sharedInstance].contentScale;
-        if (s < 0.80) return 0;
-        if (s < 0.92) return 1;
-        return 2;
-    } set:^(NSInteger idx) {
-        CGFloat vals[] = {0.75, 0.85, 1.00};
-        if (idx >= 0 && idx < 3) {
-            [[CPSPreferences sharedInstance] updateValue:@(vals[idx]) forKey:@"contentScale"];
-        }
+    CPSSettingRow *scaleRow = [CPSSettingRow sliderRow:@"Tỷ lệ thu phóng mặc định (UI Phone)"
+                                                   min:0.50
+                                                   max:1.50
+                                                  step:0.05
+                                          defaultValue:1.00
+                                                accent:CPSOLEDEmerald()
+                                                   get:^CGFloat {
+        return [CPSPreferences sharedInstance].contentScale;
+    } onLiveChange:nil onCommit:^(CGFloat val) {
+        [[CPSPreferences sharedInstance] updateValue:@(val) forKey:@"contentScale"];
+    }];
+
+    CPSSettingRow *perAppScaleRow = [CPSSettingRow modalRow:@"Thu phóng riêng từng app (UI Phone)"
+                                                     symbol:@"textformat.size"
+                                                       tint:CPSOLEDSkyBlue()
+                                                     detail:^NSString * {
+        NSUInteger c = [CPSPreferences sharedInstance].perAppContentScales.count;
+        return (c == 0) ? @"Mặc định" : [NSString stringWithFormat:@"%lu app tùy chỉnh", (unsigned long)c];
+    } onTap:^{
+        CPSPresentOLEDModal(weakSelf, [[CPSPerAppScaleModalController alloc] init]);
     }];
 
     CPSSettingRow *defAppsRow = [CPSSettingRow modalRow:@"App mặc định (Trái / Phải)"
@@ -85,8 +93,8 @@
                                                 set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"youtubeIPad2ColEnabled"]; }];
 
     CPSSettingSection *splitSec = [CPSSettingSection sectionWithHeader:@"BỐ CỤC CHIA ĐÔI CARPLAY"
-                                                                footer:@"Kéo vạch giữa trên màn xe để chỉnh tỷ lệ 25–75%, chạm đúp vạch giữa để hoán đổi hai ô. Mỗi ô chỉ giữ 1 nút đổi app gọn ở góc trên bên phải."
-                                                                  rows:@[modeRow, ratioRow, scaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
+                                                                footer:@"Kéo vạch giữa trên màn xe để chỉnh tỷ lệ 25–75%, chạm đúp để hoán đổi hai ô. Chạm vào ô % trên thanh trượt để đặt nhanh về 100%. Thu phóng chỉ áp dụng cho ứng dụng giao diện iPhone (UI Phone)."
+                                                                  rows:@[modeRow, ratioRow, scaleRow, perAppScaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
 
     // Section 2: Thanh Dock 4 Vị Trí
     CPSSettingRow *dockOnRow = [CPSSettingRow switchRow:@"Hiển thị Thanh Dock CarPlaySplit"
@@ -134,6 +142,13 @@
 
 #pragma mark - Tab 2: HUD (Glass-Pill Traffic Alert HUD & 16 QCVN Signs)
 
+@interface CPSHUDTabController ()
+@property (nonatomic, strong) UIView *previewPill;
+@property (nonatomic, strong) UILabel *previewMetaLabel;
+@property (nonatomic, assign) CGFloat previewBaseWidth;
+@property (nonatomic, assign) CGFloat previewDisplayScale;
+@end
+
 @implementation CPSHUDTabController
 
 - (void)viewDidLoad {
@@ -147,86 +162,124 @@
     [self installHUDPreviewHeader];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.previewPill) {
+        [self updateHUDPreviewForScale:(self.previewDisplayScale > 0.1 ? self.previewDisplayScale : [CPSPreferences sharedInstance].hudScale)];
+    }
+}
+
 - (void)installHUDPreviewHeader {
     CPSPreferences *p = [CPSPreferences sharedInstance];
     CGFloat w = self.view.bounds.size.width > 100.0 ? self.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
-    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 122.0)];
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0)];
     wrap.backgroundColor = [UIColor clearColor];
 
-    // Frosted dark HUD preview pill matching real CarPlay HUD look
-    CGFloat pillW = MIN(w - 36.0, 296.0);
-    CGFloat pillH = 56.0;
-    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((w - pillW) * 0.5, 10.0, pillW, pillH)];
-    pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    BOOL showNextSpeed = [p isHUDSignEnabled:CPSHUDSignNextSpeed];
+    BOOL showCam = [p isHUDSignEnabled:CPSHUDSignEmergencyCamera];
+    NSInteger signSlots = (showNextSpeed ? 1 : 0) + (showCam ? 1 : 0);
+
+    // Compact native-proportioned HUD preview pill that scales smoothly 50%..200%
+    CGFloat pillH = 48.0;
+    CGFloat pillW = (signSlots == 2) ? 204.0 : ((signSlots == 1) ? 154.0 : 102.0);
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, pillW, pillH)];
     pill.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.16 alpha:0.94];
     pill.layer.cornerRadius = pillH * 0.5;
     pill.layer.borderWidth = 1.4;
     pill.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.78].CGColor;
     [wrap addSubview:pill];
 
-    UIImageView *curSign = [[UIImageView alloc] initWithFrame:CGRectMake(8.0, 6.0, 44.0, 44.0)];
-    curSign.image = CPSRenderCurrentSpeedLimitSign(60, 44.0);
+    UIImageView *curSign = [[UIImageView alloc] initWithFrame:CGRectMake(6.0, 5.0, 38.0, 38.0)];
+    curSign.image = CPSRenderCurrentSpeedLimitSign(60, 38.0);
     [pill addSubview:curSign];
 
-    UILabel *spd = [[UILabel alloc] initWithFrame:CGRectMake(56.0, 0, 50.0, pillH)];
+    UILabel *spd = [[UILabel alloc] initWithFrame:CGRectMake(46.0, 0, 44.0, pillH)];
     spd.text = @"54";
     spd.textAlignment = NSTextAlignmentCenter;
-    spd.font = [UIFont monospacedDigitSystemFontOfSize:30.0 weight:UIFontWeightHeavy];
+    spd.font = [UIFont monospacedDigitSystemFontOfSize:25.0 weight:UIFontWeightHeavy];
     spd.textColor = [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
     [pill addSubview:spd];
 
-    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(112.0, 10.0, 1.0, pillH - 20.0)];
-    div.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
-    [pill addSubview:div];
+    if (signSlots > 0) {
+        UIView *div = [[UIView alloc] initWithFrame:CGRectMake(94.0, 9.0, 1.0, pillH - 18.0)];
+        div.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+        [pill addSubview:div];
+    }
 
     // Mini upcoming slots respecting current 16-sign mask
-    CGFloat sx = 122.0;
-    if ([p isHUDSignEnabled:CPSHUDSignNextSpeed]) {
-        UIImageView *s1 = [[UIImageView alloc] initWithFrame:CGRectMake(sx + 9.0, 5.0, 28.0, 28.0)];
-        s1.image = CPSRenderQCVNSignImage(CPSHUDSignNextSpeed, 28.0, 80, YES, NO);
+    CGFloat sx = 102.0;
+    if (showNextSpeed) {
+        UIImageView *s1 = [[UIImageView alloc] initWithFrame:CGRectMake(sx + 9.0, 4.0, 24.0, 24.0)];
+        s1.image = CPSRenderQCVNSignImage(CPSHUDSignNextSpeed, 24.0, 80, YES, NO);
         [pill addSubview:s1];
-        UILabel *d1 = [[UILabel alloc] initWithFrame:CGRectMake(sx, 36.0, 46.0, 14.0)];
+        UILabel *d1 = [[UILabel alloc] initWithFrame:CGRectMake(sx, 31.0, 42.0, 13.0)];
         d1.text = @"200m";
         d1.textAlignment = NSTextAlignmentCenter;
-        d1.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightHeavy];
+        d1.font = [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightHeavy];
         d1.textColor = [UIColor whiteColor];
         d1.backgroundColor = [UIColor colorWithRed:0.09 green:0.15 blue:0.22 alpha:0.92];
-        d1.layer.cornerRadius = 7.0;
+        d1.layer.cornerRadius = 6.5;
         d1.layer.borderWidth = 0.8;
         d1.layer.borderColor = [UIColor colorWithRed:0.62 green:0.78 blue:0.95 alpha:0.55].CGColor;
         d1.clipsToBounds = YES;
         [pill addSubview:d1];
-        sx += 54.0;
+        sx += 48.0;
     }
-    if ([p isHUDSignEnabled:CPSHUDSignEmergencyCamera]) {
-        UIImageView *s2 = [[UIImageView alloc] initWithFrame:CGRectMake(sx + 9.0, 5.0, 28.0, 28.0)];
-        s2.image = CPSRenderQCVNSignImage(CPSHUDSignEmergencyCamera, 28.0, 0, YES, NO);
+    if (showCam) {
+        UIImageView *s2 = [[UIImageView alloc] initWithFrame:CGRectMake(sx + 9.0, 4.0, 24.0, 24.0)];
+        s2.image = CPSRenderQCVNSignImage(CPSHUDSignEmergencyCamera, 24.0, 0, YES, NO);
         [pill addSubview:s2];
-        UILabel *d2 = [[UILabel alloc] initWithFrame:CGRectMake(sx, 36.0, 46.0, 14.0)];
+        UILabel *d2 = [[UILabel alloc] initWithFrame:CGRectMake(sx, 31.0, 42.0, 13.0)];
         d2.text = @"350m";
         d2.textAlignment = NSTextAlignmentCenter;
-        d2.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightHeavy];
+        d2.font = [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightHeavy];
         d2.textColor = [UIColor whiteColor];
         d2.backgroundColor = [UIColor colorWithRed:0.91 green:0.28 blue:0.14 alpha:0.96];
-        d2.layer.cornerRadius = 7.0;
+        d2.layer.cornerRadius = 6.5;
         d2.clipsToBounds = YES;
         [pill addSubview:d2];
     }
 
     // Status caption underneath preview pill
-    UILabel *meta = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 74.0, w - 32.0, 38.0)];
+    UILabel *meta = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 96.0, w - 32.0, 38.0)];
     meta.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     meta.textAlignment = NSTextAlignmentCenter;
     meta.numberOfLines = 2;
     meta.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     meta.textColor = CPSOLEDTextMuted();
-    meta.text = [NSString stringWithFormat:@"Nguồn: %@  •  %lu/16 biển bật  •  Làn R411: %@\nKéo thả để di chuyển • Chạm 1 lần thu gọn • Ấn giữ đổi nguồn",
-                 CPSHUDSourceDisplayName(p.hudSource),
-                 (unsigned long)CPSHUDSignEnabledCount(p.hudEnabledSignMask),
-                 p.hudLaneGuidanceEnabled ? @"Bật" : @"Tắt"];
     [wrap addSubview:meta];
 
+    self.previewPill = pill;
+    self.previewMetaLabel = meta;
+    self.previewBaseWidth = pillW;
     self.tableView.tableHeaderView = wrap;
+
+    [self updateHUDPreviewForScale:p.hudScale];
+}
+
+- (void)updateHUDPreviewForScale:(CGFloat)scale {
+    CGFloat s = MIN(MAX(scale, 0.50), 2.00);
+    self.previewDisplayScale = s;
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+
+    if (self.previewPill) {
+        CGFloat w = self.tableView.tableHeaderView.bounds.size.width;
+        if (w < 100.0) w = self.view.bounds.size.width > 100.0 ? self.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+        CGFloat maxScaleW = (w - 24.0) / MAX(80.0, self.previewBaseWidth);
+        CGFloat maxScaleH = 82.0 / 48.0;
+        CGFloat visualScale = MIN(s * 0.82, MIN(maxScaleW, maxScaleH));
+        self.previewPill.transform = CGAffineTransformIdentity;
+        self.previewPill.center = CGPointMake(w * 0.5, 49.0);
+        self.previewPill.transform = CGAffineTransformMakeScale(visualScale, visualScale);
+    }
+
+    if (self.previewMetaLabel) {
+        self.previewMetaLabel.text = [NSString stringWithFormat:@"Nguồn: %@  •  Cỡ: %ld%%  •  %lu/16 biển  •  R411: %@\nKéo thả để di chuyển • Chạm 1 lần thu gọn • Ấn giữ đổi nguồn",
+                                      CPSHUDSourceDisplayName(p.hudSource),
+                                      (long)llround(s * 100.0),
+                                      (unsigned long)CPSHUDSignEnabledCount(p.hudEnabledSignMask),
+                                      p.hudLaneGuidanceEnabled ? @"Bật" : @"Tắt"];
+    }
 }
 
 - (void)handleInternalPrefsUpdate {
@@ -237,7 +290,7 @@
 - (void)rebuildSections {
     __weak typeof(self) weakSelf = self;
 
-    // Section 1: Nguồn & Bật/Tắt HUD
+    // Section 1: Nguồn, Kích thước & Bật/Tắt HUD
     CPSSettingRow *hudOnRow = [CPSSettingRow switchRow:@"Bật HUD cảnh báo giao thông"
                                                 symbol:@"speedometer"
                                                   tint:CPSOLEDSkyBlue()
@@ -255,15 +308,30 @@
         [weakSelf installHUDPreviewHeader];
     }];
 
+    CPSSettingRow *hudScaleRow = [CPSSettingRow sliderRow:@"Kích thước viên thuốc HUD"
+                                                      min:0.50
+                                                      max:2.00
+                                                     step:0.05
+                                             defaultValue:1.00
+                                                   accent:CPSOLEDSkyBlue()
+                                                      get:^CGFloat {
+        return [CPSPreferences sharedInstance].hudScale;
+    } onLiveChange:^(CGFloat val) {
+        [weakSelf updateHUDPreviewForScale:val];
+    } onCommit:^(CGFloat val) {
+        [[CPSPreferences sharedInstance] updateValue:@(val) forKey:@"hudScale"];
+        [weakSelf updateHUDPreviewForScale:val];
+    }];
+
     CPSSettingRow *dbgRow = [CPSSettingRow switchRow:@"Ghi log chẩn đoán nguồn HUD"
                                               symbol:@"waveform.path.ecg"
                                                 tint:[UIColor systemOrangeColor]
                                                  get:^BOOL { return [CPSPreferences sharedInstance].hudDebugLogEnabled; }
                                                  set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"hudDebugLogEnabled"]; }];
 
-    CPSSettingSection *srcSec = [CPSSettingSection sectionWithHeader:@"NGUỒN DỮ LIỆU & KÍCH HOẠT"
-                                                              footer:@"HUD hiển thị xuyên suốt cả Màn hình chính CarPlay và Màn hình chia đôi. Ứng dụng nguồn HUD được miễn đóng băng chạy nền."
-                                                                rows:@[hudOnRow, srcRow, dbgRow]];
+    CPSSettingSection *srcSec = [CPSSettingSection sectionWithHeader:@"NGUỒN DỮ LIỆU & KÍCH THƯỚC HUD"
+                                                              footer:@"Kéo thanh trượt để phóng to/thu nhỏ viên thuốc HUD trực tiếp (50% – 200%, chạm ô % để về 100%). Ứng dụng nguồn HUD được miễn đóng băng chạy nền."
+                                                                rows:@[hudOnRow, srcRow, hudScaleRow, dbgRow]];
 
     // Section 2: Biển báo & Tùy chỉnh hiển thị (Modals)
     CPSSettingRow *signsRow = [CPSSettingRow modalRow:@"Chọn 16 loại biển cảnh báo"

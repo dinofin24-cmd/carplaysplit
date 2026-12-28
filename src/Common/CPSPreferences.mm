@@ -24,7 +24,8 @@
     _enabled = YES;
     _defaultLayoutMode = CPSLayoutModeHybridLeftNative;
     _defaultSplitRatio = 0.50;
-    _contentScale = 0.85;
+    _contentScale = 1.00;
+    _perAppContentScales = @{};
     _preferNativeSceneResize = YES;
     _defaultLeftBundleID = @"com.google.ios.youtube";
     _defaultRightBundleID = @"com.google.Maps";
@@ -56,6 +57,7 @@
     _hudSource = CPSHUDSourceAuto;
     _hudPosX = 0.50;
     _hudPosY = 0.08;
+    _hudScale = 1.00;
     _hudDebugLogEnabled = NO;
     _hudEnabledSignMask = kCPSHUDSignMaskAll;
     _hudLaneGuidanceEnabled = YES;
@@ -81,7 +83,19 @@
     if (d[@"enabled"] != nil) _enabled = [d[@"enabled"] boolValue];
     if (d[@"defaultLayoutMode"] != nil) _defaultLayoutMode = (CPSLayoutMode)[d[@"defaultLayoutMode"] integerValue];
     if (d[@"defaultSplitRatio"] != nil) _defaultSplitRatio = MIN(MAX([d[@"defaultSplitRatio"] doubleValue], 0.25), 0.75);
-    if (d[@"contentScale"] != nil) _contentScale = MIN(MAX([d[@"contentScale"] doubleValue], 0.65), 1.15);
+    if (d[@"contentScale"] != nil) _contentScale = MIN(MAX([d[@"contentScale"] doubleValue], 0.50), 1.50);
+    if ([d[@"perAppContentScales"] isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary<NSString *, NSNumber *> *clean = [NSMutableDictionary dictionary];
+        [(NSDictionary *)d[@"perAppContentScales"] enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+            if ([k isKindOfClass:[NSString class]] && [(NSString *)k length] > 0 && [v respondsToSelector:@selector(doubleValue)]) {
+                CGFloat sc = MIN(MAX([v doubleValue], 0.50), 1.50);
+                clean[(NSString *)k] = @(sc);
+            }
+        }];
+        _perAppContentScales = [clean copy];
+    } else {
+        _perAppContentScales = @{};
+    }
     if (d[@"preferNativeSceneResize"] != nil) _preferNativeSceneResize = [d[@"preferNativeSceneResize"] boolValue];
     if ([d[@"defaultLeftBundleID"] isKindOfClass:[NSString class]]) _defaultLeftBundleID = d[@"defaultLeftBundleID"];
     if ([d[@"defaultRightBundleID"] isKindOfClass:[NSString class]]) _defaultRightBundleID = d[@"defaultRightBundleID"];
@@ -126,6 +140,7 @@
     }
     if (d[@"hudPosX"] != nil) _hudPosX = MIN(MAX([d[@"hudPosX"] doubleValue], 0.05), 0.95);
     if (d[@"hudPosY"] != nil) _hudPosY = MIN(MAX([d[@"hudPosY"] doubleValue], 0.04), 0.94);
+    if (d[@"hudScale"] != nil) _hudScale = MIN(MAX([d[@"hudScale"] doubleValue], 0.50), 2.00);
     if (d[@"hudDebugLogEnabled"] != nil) _hudDebugLogEnabled = [d[@"hudDebugLogEnabled"] boolValue];
     if (d[@"hudEnabledSignMask"] != nil) {
         _hudEnabledSignMask = ([d[@"hudEnabledSignMask"] unsignedIntValue] & kCPSHUDSignMaskAll);
@@ -147,6 +162,7 @@
         @"defaultLayoutMode": @(self.defaultLayoutMode),
         @"defaultSplitRatio": @(self.defaultSplitRatio),
         @"contentScale": @(self.contentScale),
+        @"perAppContentScales": self.perAppContentScales ?: @{},
         @"preferNativeSceneResize": @(self.preferNativeSceneResize),
         @"defaultLeftBundleID": self.defaultLeftBundleID ?: @"com.google.ios.youtube",
         @"defaultRightBundleID": self.defaultRightBundleID ?: @"com.google.Maps",
@@ -166,6 +182,7 @@
         @"hudSource": @(self.hudSource),
         @"hudPosX": @(self.hudPosX),
         @"hudPosY": @(self.hudPosY),
+        @"hudScale": @(self.hudScale),
         @"hudDebugLogEnabled": @(self.hudDebugLogEnabled),
         @"hudEnabledSignMask": @(self.hudEnabledSignMask & kCPSHUDSignMaskAll),
         @"hudLaneGuidanceEnabled": @(self.hudLaneGuidanceEnabled),
@@ -224,6 +241,37 @@
     self.hudPosX = 0.50;
     self.hudPosY = 0.08;
     [self save];
+}
+
+- (CGFloat)effectiveContentScaleForBundleID:(NSString *)bundleID {
+    if (bundleID.length) {
+        NSNumber *custom = self.perAppContentScales[bundleID];
+        if (custom != nil) {
+            return MIN(MAX([custom doubleValue], 0.50), 1.50);
+        }
+    }
+    return MIN(MAX(self.contentScale, 0.50), 1.50);
+}
+
+- (BOOL)hasCustomContentScaleForBundleID:(NSString *)bundleID {
+    return (bundleID.length && self.perAppContentScales[bundleID] != nil);
+}
+
+- (void)setCustomContentScale:(CGFloat)scale forBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    NSMutableDictionary<NSString *, NSNumber *> *mut = [NSMutableDictionary dictionaryWithDictionary:self.perAppContentScales ?: @{}];
+    if (scale <= 0.0) {
+        [mut removeObjectForKey:bundleID];
+    } else {
+        mut[bundleID] = @(MIN(MAX(scale, 0.50), 1.50));
+    }
+    self.perAppContentScales = [mut copy];
+    [self updateValue:self.perAppContentScales forKey:@"perAppContentScales"];
+}
+
+- (void)resetAllPerAppContentScales {
+    self.perAppContentScales = @{};
+    [self updateValue:@{} forKey:@"perAppContentScales"];
 }
 
 @end

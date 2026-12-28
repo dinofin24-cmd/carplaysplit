@@ -290,6 +290,342 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
 
 @end
 
+#pragma mark - 2B. Modal: Thu Phóng Riêng Từng Ứng Dụng (UI Phone 50%–150%)
+
+@interface CPSPerAppScaleCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *bundleLabel;
+@property (nonatomic, strong) UIButton *valueBadge;
+@property (nonatomic, strong) UILabel *minLabel;
+@property (nonatomic, strong) UILabel *maxLabel;
+@property (nonatomic, strong) UISlider *scaleSlider;
+@property (nonatomic, assign) CGFloat defaultScale;
+@property (nonatomic, assign) BOOL isCustomized;
+@property (nonatomic, assign) NSInteger lastPercent;
+@property (nonatomic, copy) void (^onCommitScale)(CGFloat scale);
+@property (nonatomic, copy) void (^onResetToDefault)(void);
+@end
+
+@implementation CPSPerAppScaleCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = CPSOLEDCardBg();
+
+        _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _iconView.contentMode = UIViewContentModeScaleAspectFill;
+        _iconView.layer.cornerRadius = 7.0;
+        _iconView.clipsToBounds = YES;
+        _iconView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        [self.contentView addSubview:_iconView];
+
+        _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _nameLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+        _nameLabel.textColor = CPSOLEDTextPrimary();
+        [self.contentView addSubview:_nameLabel];
+
+        _bundleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _bundleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+        _bundleLabel.textColor = CPSOLEDTextMuted();
+        [self.contentView addSubview:_bundleLabel];
+
+        _valueBadge = [UIButton buttonWithType:UIButtonTypeSystem];
+        _valueBadge.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightBold];
+        _valueBadge.layer.cornerRadius = 12.0;
+        _valueBadge.layer.borderWidth = 1.0;
+        _valueBadge.clipsToBounds = YES;
+        [_valueBadge addTarget:self action:@selector(handleBadgeTap) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_valueBadge];
+
+        _minLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _minLabel.text = @"50%";
+        _minLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+        _minLabel.textColor = CPSOLEDTextMuted();
+        [self.contentView addSubview:_minLabel];
+
+        _maxLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _maxLabel.text = @"150%";
+        _maxLabel.textAlignment = NSTextAlignmentRight;
+        _maxLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+        _maxLabel.textColor = CPSOLEDTextMuted();
+        [self.contentView addSubview:_maxLabel];
+
+        _scaleSlider = [[UISlider alloc] initWithFrame:CGRectZero];
+        _scaleSlider.minimumValue = 0.50f;
+        _scaleSlider.maximumValue = 1.50f;
+        _scaleSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        _scaleSlider.continuous = YES;
+        [_scaleSlider addTarget:self action:@selector(handleSliderDrag) forControlEvents:UIControlEventValueChanged];
+        [_scaleSlider addTarget:self action:@selector(handleSliderCommit)
+               forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+        [self.contentView addSubview:_scaleSlider];
+    }
+    return self;
+}
+
+- (CGFloat)snappedValue:(float)raw {
+    CGFloat v = round((CGFloat)raw / 0.05) * 0.05;
+    return MIN(MAX(v, 0.50), 1.50);
+}
+
+- (void)applyBadgeStyleForScale:(CGFloat)scale customized:(BOOL)custom {
+    self.isCustomized = custom;
+    NSInteger pct = (NSInteger)llround(scale * 100.0);
+    self.lastPercent = pct;
+    if (custom) {
+        UIColor *accent = CPSOLEDEmerald();
+        [self.valueBadge setTitle:[NSString stringWithFormat:@"%ld%%", (long)pct] forState:UIControlStateNormal];
+        [self.valueBadge setTitleColor:accent forState:UIControlStateNormal];
+        self.valueBadge.backgroundColor = [accent colorWithAlphaComponent:0.18];
+        self.valueBadge.layer.borderColor = [accent colorWithAlphaComponent:0.55].CGColor;
+        self.scaleSlider.minimumTrackTintColor = accent;
+    } else {
+        [self.valueBadge setTitle:[NSString stringWithFormat:@"%ld%% MĐ", (long)pct] forState:UIControlStateNormal];
+        [self.valueBadge setTitleColor:CPSOLEDTextMuted() forState:UIControlStateNormal];
+        self.valueBadge.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+        self.valueBadge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.scaleSlider.minimumTrackTintColor = [UIColor colorWithWhite:0.55 alpha:0.85];
+    }
+}
+
+- (void)configureWithEntry:(CPSAppCatalogEntry *)entry
+            effectiveScale:(CGFloat)effectiveScale
+              defaultScale:(CGFloat)defaultScale
+                customized:(BOOL)customized
+                  onCommit:(void (^)(CGFloat scale))onCommit
+                   onReset:(void (^)(void))onReset {
+    self.iconView.image = entry.iconImage;
+    self.nameLabel.text = entry.displayName;
+    self.bundleLabel.text = entry.bundleID;
+    self.defaultScale = defaultScale;
+    self.onCommitScale = onCommit;
+    self.onResetToDefault = onReset;
+
+    CGFloat clamped = MIN(MAX(effectiveScale, 0.50), 1.50);
+    self.scaleSlider.value = (float)clamped;
+    [self applyBadgeStyleForScale:clamped customized:customized];
+}
+
+- (void)handleSliderDrag {
+    CGFloat snapped = [self snappedValue:self.scaleSlider.value];
+    NSInteger pct = (NSInteger)llround(snapped * 100.0);
+    if (pct != self.lastPercent || !self.isCustomized) {
+        [self applyBadgeStyleForScale:snapped customized:YES];
+    }
+}
+
+- (void)handleSliderCommit {
+    CGFloat snapped = [self snappedValue:self.scaleSlider.value];
+    self.scaleSlider.value = (float)snapped;
+    [self applyBadgeStyleForScale:snapped customized:YES];
+    if (self.onCommitScale) self.onCommitScale(snapped);
+}
+
+- (void)handleBadgeTap {
+    if (!self.isCustomized) return;
+    CGFloat def = MIN(MAX(self.defaultScale, 0.50), 1.50);
+    self.scaleSlider.value = (float)def;
+    [self applyBadgeStyleForScale:def customized:NO];
+    if (self.onResetToDefault) self.onResetToDefault();
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+
+    self.iconView.frame = CGRectMake(14.0, 11.0, 30.0, 30.0);
+    CGFloat badgeW = 76.0;
+    self.valueBadge.frame = CGRectMake(w - 14.0 - badgeW, 13.0, badgeW, 24.0);
+
+    CGFloat textX = 52.0;
+    CGFloat textW = MAX(60.0, CGRectGetMinX(self.valueBadge.frame) - textX - 8.0);
+    self.nameLabel.frame = CGRectMake(textX, 9.0, textW, 18.0);
+    self.bundleLabel.frame = CGRectMake(textX, 28.0, textW, 14.0);
+
+    CGFloat sliderY = 48.0;
+    self.minLabel.frame = CGRectMake(14.0, sliderY + 9.0, 32.0, 14.0);
+    self.maxLabel.frame = CGRectMake(w - 14.0 - 36.0, sliderY + 9.0, 36.0, 14.0);
+    self.scaleSlider.frame = CGRectMake(48.0, sliderY, MAX(80.0, w - 48.0 - 54.0), 32.0);
+}
+
+@end
+
+@interface CPSPerAppScaleModalController ()
+@property (nonatomic, strong) UISearchBar *searchBar;
+@property (nonatomic, strong) NSArray<CPSAppCatalogEntry *> *allApps;
+@property (nonatomic, strong) NSArray<CPSAppCatalogEntry *> *filteredApps;
+@property (nonatomic, copy) NSString *searchQuery;
+@end
+
+@implementation CPSPerAppScaleModalController
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CPSStyleOLEDTable(self);
+    self.title = @"Thu Phóng Riêng Từng App";
+    self.tableView.rowHeight = 88.0;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+
+    [[CPSPreferences sharedInstance] reload];
+
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Xong"
+                                                                             style:UIBarButtonItemStyleDone
+                                                                            target:self
+                                                                            action:@selector(dismissSelf)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Đặt lại hết"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(confirmResetAll)];
+
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 54.0)];
+    _searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(8.0, 4.0, self.view.bounds.size.width - 16.0, 46.0)];
+    _searchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    _searchBar.barStyle = UIBarStyleBlack;
+    _searchBar.tintColor = CPSOLEDEmerald();
+    _searchBar.placeholder = @"Tìm app (YouTube, Vietmap, Zalo...)";
+    _searchBar.delegate = self;
+    [hdr addSubview:_searchBar];
+    self.tableView.tableHeaderView = hdr;
+
+    [self reloadCatalogAndSort];
+}
+
+- (void)dismissSelf {
+    [self.searchBar resignFirstResponder];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)reloadCatalogAndSort {
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+    NSArray<CPSAppCatalogEntry *> *raw = CPSFetchInstalledAppCatalog();
+    self.allApps = [raw sortedArrayUsingComparator:^NSComparisonResult(CPSAppCatalogEntry *a, CPSAppCatalogEntry *b) {
+        BOOL ca = [p hasCustomContentScaleForBundleID:a.bundleID];
+        BOOL cb = [p hasCustomContentScaleForBundleID:b.bundleID];
+        if (ca != cb) return ca ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    [self applySearchFilter];
+}
+
+- (void)applySearchFilter {
+    NSString *q = [self.searchQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!q.length) {
+        self.filteredApps = self.allApps;
+    } else {
+        NSMutableArray<CPSAppCatalogEntry *> *m = [NSMutableArray array];
+        for (CPSAppCatalogEntry *e in self.allApps) {
+            if ([e.displayName localizedCaseInsensitiveContainsString:q] ||
+                [e.bundleID localizedCaseInsensitiveContainsString:q]) {
+                [m addObject:e];
+            }
+        }
+        self.filteredApps = m;
+    }
+    [self.tableView reloadData];
+}
+
+- (void)confirmResetAll {
+    NSUInteger cnt = [CPSPreferences sharedInstance].perAppContentScales.count;
+    if (cnt == 0) {
+        CPSShowOLEDToast(self, @"Đã ở mặc định", @"Hiện chưa có ứng dụng nào đặt tỷ lệ thu phóng riêng.");
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đặt lại toàn bộ tỷ lệ riêng?"
+                                                                message:[NSString stringWithFormat:@"Xóa cấu hình thu phóng riêng của %lu ứng dụng và đưa về tỷ lệ mặc định.", (unsigned long)cnt]
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đặt lại hết" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        [[CPSPreferences sharedInstance] resetAllPerAppContentScales];
+        CPSPostInternalPrefsChanged();
+        [weakSelf reloadCatalogAndSort];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (NSString *)sectionHeaderText {
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+    NSUInteger cnt = p.perAppContentScales.count;
+    NSInteger defPct = (NSInteger)llround(p.contentScale * 100.0);
+    if (cnt == 0) {
+        return [NSString stringWithFormat:@"Đang dùng tỷ lệ mặc định (%ld%%) cho tất cả app", (long)defPct];
+    }
+    return [NSString stringWithFormat:@"Đang tùy chỉnh riêng %lu app • Mặc định: %ld%%", (unsigned long)cnt, (long)defPct];
+}
+
+- (void)refreshSectionHeaderLive {
+    UITableViewHeaderFooterView *hv = [self.tableView headerViewForSection:0];
+    if (hv) {
+        hv.textLabel.text = [self sectionHeaderText];
+        [hv setNeedsLayout];
+    }
+}
+
+#pragma mark - UISearchBarDelegate
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    self.searchQuery = searchText;
+    [self applySearchFilter];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+#pragma mark - UITableViewDataSource
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.filteredApps.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return [self sectionHeaderText];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"Chỉ áp dụng cho ứng dụng giao diện iPhone (UI Phone) khi mở trong khung chia đôi — không ảnh hưởng ứng dụng CarPlay gốc. Chạm vào ô % màu xanh của từng app để đưa về mặc định.";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    CPSPerAppScaleCell *cell = [tableView dequeueReusableCellWithIdentifier:@"PerAppScaleCell"];
+    if (!cell) {
+        cell = [[CPSPerAppScaleCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"PerAppScaleCell"];
+    }
+    CPSAppCatalogEntry *e = self.filteredApps[(NSUInteger)indexPath.row];
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+    BOOL custom = [p hasCustomContentScaleForBundleID:e.bundleID];
+    CGFloat eff = [p effectiveContentScaleForBundleID:e.bundleID];
+    NSString *bid = [e.bundleID copy];
+
+    __weak typeof(self) weakSelf = self;
+    [cell configureWithEntry:e
+              effectiveScale:eff
+                defaultScale:p.contentScale
+                  customized:custom
+                    onCommit:^(CGFloat scale) {
+        [[CPSPreferences sharedInstance] setCustomContentScale:scale forBundleID:bid];
+        CPSPostInternalPrefsChanged();
+        [weakSelf refreshSectionHeaderLive];
+    } onReset:^{
+        [[CPSPreferences sharedInstance] setCustomContentScale:0.0 forBundleID:bid];
+        CPSPostInternalPrefsChanged();
+        [weakSelf refreshSectionHeaderLive];
+    }];
+    return cell;
+}
+
+@end
+
 #pragma mark - 3. Modal: Chọn 16 Loại Biển Cảnh Báo HUD
 
 @interface CPSHUDSignsController ()
@@ -425,18 +761,18 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (section == 0) ? 2 : 1;
+    return (section == 0) ? 2 : 2;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return (section == 0) ? @"Thành phần hiển thị trên HUD" : @"Vị trí viên thuốc HUD";
+    return (section == 0) ? @"Thành phần hiển thị trên HUD" : @"Vị trí & kích thước viên thuốc HUD";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 1) {
         CPSPreferences *p = [CPSPreferences sharedInstance];
-        return [NSString stringWithFormat:@"Vị trí hiện tại: X = %.0f%%, Y = %.0f%%. Bạn cũng có thể kéo thả trực tiếp viên thuốc HUD ngay trên màn xe.",
-                p.hudPosX * 100.0, p.hudPosY * 100.0];
+        return [NSString stringWithFormat:@"Vị trí hiện tại: X = %.0f%%, Y = %.0f%% • Kích thước: %ld%%. Bạn cũng có thể kéo thả trực tiếp viên thuốc HUD ngay trên màn xe.",
+                p.hudPosX * 100.0, p.hudPosY * 100.0, (long)llround(p.hudScale * 100.0)];
     }
     return @"Các thay đổi áp dụng ngay lên HUD đang hiển thị mà không cần Respring.";
 }
@@ -473,7 +809,9 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"HUDResetPos"];
         cell.backgroundColor = CPSOLEDCardBg();
     }
-    cell.textLabel.text = @"Đặt lại vị trí HUD về giữa phía trên";
+    cell.textLabel.text = (indexPath.row == 0)
+        ? @"Đặt lại vị trí HUD về giữa phía trên"
+        : @"Đặt lại kích thước HUD về 100%";
     cell.textLabel.textColor = CPSOLEDSkyBlue();
     cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
     cell.textLabel.textAlignment = NSTextAlignmentCenter;
@@ -489,10 +827,17 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
-        [[CPSPreferences sharedInstance] resetHUDPositionToDefault];
-        CPSPostInternalPrefsChanged();
-        [self.tableView reloadData];
-        CPSShowOLEDToast(self, @"Đã đặt lại vị trí HUD", @"Viên thuốc HUD đã trở về chính giữa mép trên màn hình.");
+        if (indexPath.row == 0) {
+            [[CPSPreferences sharedInstance] resetHUDPositionToDefault];
+            CPSPostInternalPrefsChanged();
+            [self.tableView reloadData];
+            CPSShowOLEDToast(self, @"Đã đặt lại vị trí HUD", @"Viên thuốc HUD đã trở về chính giữa mép trên màn hình.");
+        } else {
+            [[CPSPreferences sharedInstance] updateValue:@(1.00) forKey:@"hudScale"];
+            CPSPostInternalPrefsChanged();
+            [self.tableView reloadData];
+            CPSShowOLEDToast(self, @"Đã đặt lại kích thước HUD", @"Kích thước viên thuốc HUD đã trở về chuẩn 100%.");
+        }
     }
 }
 

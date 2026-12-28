@@ -39,6 +39,7 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID);
 typedef NS_ENUM(NSInteger, CPSRowKind) {
     CPSRowKindSwitch = 0,
     CPSRowKindSegment,
+    CPSRowKindSlider,
     CPSRowKindModal,
     CPSRowKindAction
 };
@@ -60,6 +61,15 @@ typedef NS_ENUM(NSInteger, CPSRowKind) {
 @property (nonatomic, copy) NSInteger (^segmentGetter)(void);
 @property (nonatomic, copy) void (^segmentSetter)(NSInteger index);
 
+// Slider
+@property (nonatomic, assign) CGFloat sliderMin;
+@property (nonatomic, assign) CGFloat sliderMax;
+@property (nonatomic, assign) CGFloat sliderStep;
+@property (nonatomic, assign) CGFloat sliderDefault;
+@property (nonatomic, copy) CGFloat (^sliderGetter)(void);
+@property (nonatomic, copy) void (^sliderLiveChanged)(CGFloat value);
+@property (nonatomic, copy) void (^sliderCommitted)(CGFloat value);
+
 // Modal / Action
 @property (nonatomic, copy) NSString *(^detailGetter)(void);
 @property (nonatomic, copy) void (^onTap)(void);
@@ -74,6 +84,16 @@ typedef NS_ENUM(NSInteger, CPSRowKind) {
                     titles:(NSArray<NSString *> *)titles
                        get:(NSInteger (^)(void))getter
                        set:(void (^)(NSInteger index))setter;
+
++ (instancetype)sliderRow:(NSString *)title
+                      min:(CGFloat)minVal
+                      max:(CGFloat)maxVal
+                     step:(CGFloat)step
+             defaultValue:(CGFloat)defaultVal
+                   accent:(UIColor *)accent
+                      get:(CGFloat (^)(void))getter
+             onLiveChange:(void (^)(CGFloat value))onLiveChange
+                 onCommit:(void (^)(CGFloat value))onCommit;
 
 + (instancetype)modalRow:(NSString *)title
                   symbol:(NSString *)symbol

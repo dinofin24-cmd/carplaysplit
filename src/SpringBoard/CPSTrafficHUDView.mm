@@ -44,7 +44,7 @@
     return self;
 }
 
-- (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize compactScreen:(BOOL)compactScreen {
+- (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize scale:(CGFloat)scale compactScreen:(BOOL)compactScreen {
     self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
                                                       signSize,
                                                       item.badgeValue,
@@ -61,7 +61,8 @@
         self.distancePillLabel.hidden = YES;
     }
 
-    self.distancePillLabel.font = [UIFont monospacedDigitSystemFontOfSize:(compactScreen ? 8.5 : 10.0) weight:UIFontWeightHeavy];
+    CGFloat fsz = MIN(MAX((compactScreen ? 8.5 : 10.0) * scale, 6.5), 17.0);
+    self.distancePillLabel.font = [UIFont monospacedDigitSystemFontOfSize:fsz weight:UIFontWeightHeavy];
     if (self.urgentStyle) {
         self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.91 green:0.28 blue:0.14 alpha:0.96];
         self.distancePillLabel.layer.borderWidth = 0.8;
@@ -86,9 +87,9 @@
         return;
     }
 
-    CGFloat pillH = (h < 40.0) ? 12.5 : 14.5;
-    CGFloat gap = 1.5;
-    CGFloat signD = MIN(w - 4.0, MAX(16.0, h - pillH - gap));
+    CGFloat pillH = MIN(MAX(round(h * 0.285), 9.0), 24.0);
+    CGFloat gap = MAX(1.0, round(h * 0.03));
+    CGFloat signD = MIN(w - 3.0, MAX(12.0, h - pillH - gap));
     CGFloat topY = MAX(0.0, (h - (signD + gap + pillH)) * 0.5);
 
     self.signImageView.frame = CGRectMake((w - signD) * 0.5, topY, signD, signD);
@@ -125,7 +126,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     CGFloat a1 = angleRad + M_PI - 0.58;
     CGFloat a2 = angleRad + M_PI + 0.58;
     UIBezierPath *head = [UIBezierPath bezierPath];
-    head.lineWidth = MAX(2.0, size * 0.36);
+    head.lineWidth = MAX(1.4, size * 0.36);
     head.lineCapStyle = kCGLineCapRound;
     head.lineJoinStyle = kCGLineJoinRound;
     [head moveToPoint:CGPointMake(tip.x + cos(a1) * size, tip.y + sin(a1) * size)];
@@ -141,14 +142,14 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     CGFloat w = rect.size.width;
     CGFloat h = rect.size.height;
-    CGFloat padX = 10.0;
+    CGFloat padX = MAX(6.0, h * 0.28);
     CGFloat usableW = MAX(10.0, w - padX * 2.0);
     CGFloat laneW = usableW / (CGFloat)count;
     CGFloat topY = h * 0.22;
     CGFloat stemBottomY = h * 0.75;
     CGFloat barY = h * 0.87;
-    CGFloat strokeW = (h < 28.0) ? 2.1 : 2.7;
-    CGFloat headSz = (h < 28.0) ? 4.4 : 5.6;
+    CGFloat strokeW = MIN(MAX(h * 0.082, 1.4), 5.0);
+    CGFloat headSz = MIN(MAX(h * 0.165, 3.0), 10.5);
 
     // 1. Dashed vertical dividers between lanes
     CGContextSaveGState(ctx);
@@ -296,6 +297,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         _enabledSignMask = kCPSHUDSignMaskAll;
         _laneGuidanceEnabled = YES;
         _overspeedFlashEnabled = YES;
+        _hudScale = 1.0;
         _activeAlerts = [NSMutableArray array];
 
         self.backgroundColor = [UIColor clearColor];
@@ -464,6 +466,26 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     if (_overspeedFlashEnabled == overspeedFlashEnabled) return;
     _overspeedFlashEnabled = overspeedFlashEnabled;
     [self applyVisualStateAnimated:YES];
+}
+
+- (void)setHudScale:(CGFloat)hudScale {
+    CGFloat clamped = MIN(MAX(hudScale, 0.50), 2.00);
+    if (fabs(_hudScale - clamped) < 0.005) return;
+    _hudScale = clamped;
+    [self applyVisualStateAnimated:YES];
+}
+
+- (CGFloat)effectiveHUDScaleForBounds:(CGRect)containerBounds {
+    CGFloat sc = MIN(MAX(self.hudScale > 0.0 ? self.hudScale : 1.0, 0.50), 2.00);
+    if (containerBounds.size.height > 40.0) {
+        BOOL compactScreen = [self isCompactContainer:containerBounds];
+        CGFloat baseH = compactScreen ? 44.0 : 56.0;
+        CGFloat maxAllowedH = MAX(52.0, containerBounds.size.height * 0.42);
+        if (baseH * sc > maxAllowedH) {
+            sc = MAX(0.50, maxAllowedH / baseH);
+        }
+    }
+    return sc;
 }
 
 #pragma mark - Filtering & Expiry
@@ -678,9 +700,11 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 }
 
 - (void)applyVisualStateAnimated:(BOOL)animated {
-    BOOL compactScreen = self.superview ? [self isCompactContainer:self.superview.bounds] : NO;
-    CGFloat signMainD = compactScreen ? 34.0 : 44.0;
-    CGFloat slotSignD = compactScreen ? 24.0 : 31.0;
+    CGRect hostB = self.superview ? self.superview.bounds : CGRectMake(0, 0, 800, 400);
+    BOOL compactScreen = [self isCompactContainer:hostB];
+    CGFloat sc = [self effectiveHUDScaleForBounds:hostB];
+    CGFloat signMainD = round((compactScreen ? 34.0 : 44.0) * sc);
+    CGFloat slotSignD = round((compactScreen ? 24.0 : 31.0) * sc);
 
     self.limitSignView.image = CPSRenderCurrentSpeedLimitSign(self.speedLimit, signMainD);
     self.speedLabel.text = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
@@ -688,6 +712,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     BOOL showIdleSource = (self.speedKmh < 0 && !self.compactMode && !self.temporaryNotice.length);
     self.sourceHintLabel.hidden = !showIdleSource;
     self.sourceHintLabel.text = self.sourceTag.length ? self.sourceTag : @"HUD";
+    self.sourceHintLabel.font = [UIFont systemFontOfSize:MIN(MAX(7.5 * sc, 6.0), 13.0) weight:UIFontWeightBold];
+    self.noticeLabel.font = [UIFont systemFontOfSize:MIN(MAX(11.0 * sc, 8.5), 18.0) weight:UIFontWeightBold];
 
     NSArray<CPSHUDAlertItem *> *visibleAlerts = [self visibleFilteredAlerts];
     BOOL showNotice = (self.temporaryNotice.length > 0);
@@ -703,7 +729,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         CPSHUDAlertSlotView *sv = self.slotViews[i];
         if (!showNotice && i < visibleAlerts.count) {
             sv.hidden = NO;
-            [sv configureWithItem:visibleAlerts[i] signSize:slotSignD compactScreen:compactScreen];
+            [sv configureWithItem:visibleAlerts[i] signSize:slotSignD scale:sc compactScreen:compactScreen];
         } else {
             sv.hidden = YES;
         }
@@ -765,36 +791,38 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
 - (CGSize)preferredPillSizeForContainerBounds:(CGRect)containerBounds {
     BOOL compactScreen = [self isCompactContainer:containerBounds];
-    CGFloat mainH = compactScreen ? 44.0 : 56.0;
-    CGFloat signD = compactScreen ? 34.0 : 44.0;
-    CGFloat speedW = compactScreen ? 36.0 : 48.0;
-    CGFloat padX = compactScreen ? 7.0 : 10.0;
+    CGFloat sc = [self effectiveHUDScaleForBounds:containerBounds];
+    CGFloat mainH = round((compactScreen ? 44.0 : 56.0) * sc);
+    CGFloat signD = round((compactScreen ? 34.0 : 44.0) * sc);
+    CGFloat speedW = round((compactScreen ? 36.0 : 48.0) * sc);
+    CGFloat padX = round((compactScreen ? 7.0 : 10.0) * sc);
+    CGFloat innerGap = round(5.0 * sc);
 
     // Left block: [Current Speed Limit Circle] + [Live Speed]
-    CGFloat mainW = padX + signD + 5.0 + speedW + padX;
+    CGFloat mainW = padX + signD + innerGap + speedW + padX;
 
     NSArray<CPSHUDAlertItem *> *visibleAlerts = [self visibleFilteredAlerts];
     BOOL showNotice = (self.temporaryNotice.length > 0);
     if (showNotice) {
         CGSize nsz = [self.temporaryNotice sizeWithAttributes:@{NSFontAttributeName: self.noticeLabel.font}];
-        mainW += 8.0 + MIN(ceil(nsz.width) + 6.0, compactScreen ? 115.0 : 155.0);
+        mainW += round(8.0 * sc) + MIN(ceil(nsz.width) + 6.0, round((compactScreen ? 115.0 : 155.0) * sc));
     } else if (visibleAlerts.count > 0) {
-        CGFloat slotW = compactScreen ? 38.0 : 46.0;
-        CGFloat slotGap = compactScreen ? 4.0 : 6.0;
-        mainW += 9.0 + visibleAlerts.count * slotW + (visibleAlerts.count - 1) * slotGap;
+        CGFloat slotW = round((compactScreen ? 38.0 : 46.0) * sc);
+        CGFloat slotGap = round((compactScreen ? 4.0 : 6.0) * sc);
+        mainW += round(9.0 * sc) + visibleAlerts.count * slotW + (visibleAlerts.count - 1) * slotGap;
     }
 
     CGFloat laneW = 0.0;
     CGFloat totalH = mainH;
     if (!self.compactMode && self.laneGuidanceEnabled && self.activeLanes.count > 0) {
-        CGFloat laneH = compactScreen ? 27.0 : 34.0;
-        CGFloat laneGap = compactScreen ? 4.0 : 5.0;
-        CGFloat perLane = compactScreen ? 26.0 : 34.0;
-        laneW = 20.0 + self.activeLanes.count * perLane;
+        CGFloat laneH = round((compactScreen ? 27.0 : 34.0) * sc);
+        CGFloat laneGap = MAX(3.0, round((compactScreen ? 4.0 : 5.0) * sc));
+        CGFloat perLane = round((compactScreen ? 26.0 : 34.0) * sc);
+        laneW = round(20.0 * sc) + self.activeLanes.count * perLane;
         totalH = mainH + laneGap + laneH;
     }
 
-    CGFloat maxAllowedW = MAX(120.0, containerBounds.size.width - 14.0);
+    CGFloat maxAllowedW = MAX(90.0, containerBounds.size.width - 14.0);
     CGFloat finalW = MIN(MAX(mainW, laneW), maxAllowedW);
     return CGSizeMake(finalW, totalH);
 }
@@ -805,12 +833,14 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     CGFloat totalH = self.bounds.size.height;
     if (totalW < 20.0 || totalH < 20.0) return;
 
-    BOOL compactScreen = self.superview ? [self isCompactContainer:self.superview.bounds] : (totalH < 50.0);
+    CGRect hostB = self.superview ? self.superview.bounds : CGRectMake(0, 0, 800, 400);
+    BOOL compactScreen = [self isCompactContainer:hostB];
+    CGFloat sc = [self effectiveHUDScaleForBounds:hostB];
     BOOL showLanes = !self.lanePillView.hidden && self.activeLanes.count > 0;
 
-    CGFloat laneH = showLanes ? (compactScreen ? 27.0 : 34.0) : 0.0;
-    CGFloat laneGap = showLanes ? (compactScreen ? 4.0 : 5.0) : 0.0;
-    CGFloat mainH = showLanes ? MAX(34.0, totalH - laneH - laneGap) : totalH;
+    CGFloat laneH = showLanes ? round((compactScreen ? 27.0 : 34.0) * sc) : 0.0;
+    CGFloat laneGap = showLanes ? MAX(3.0, round((compactScreen ? 4.0 : 5.0) * sc)) : 0.0;
+    CGFloat mainH = showLanes ? MAX(22.0, totalH - laneH - laneGap) : totalH;
 
     // ---- Layout Main Pill ----
     self.mainPillView.frame = CGRectMake(0, 0, totalW, mainH);
@@ -818,29 +848,29 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     self.mainBlurView.frame = self.mainPillView.bounds;
     self.mainTintOverlay.frame = self.mainPillView.bounds;
 
-    CGFloat padX = compactScreen ? 6.0 : 8.0;
+    CGFloat padX = MAX(4.0, round((compactScreen ? 6.0 : 8.0) * sc));
     CGFloat x = padX;
 
     // 1. Current Speed Limit QCVN Circle (Leftmost)
-    CGFloat signD = MIN(mainH - 8.0, compactScreen ? 34.0 : 44.0);
+    CGFloat signD = MIN(mainH - MAX(4.0, round(6.0 * sc)), round((compactScreen ? 34.0 : 44.0) * sc));
     self.limitSignView.frame = CGRectMake(x, (mainH - signD) * 0.5, signD, signD);
-    x += signD + 5.0;
+    x += signD + MAX(3.0, round(5.0 * sc));
 
     // 2. Live Speed Digits
-    CGFloat speedW = compactScreen ? 36.0 : 48.0;
-    self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:(compactScreen ? 22.0 : 30.0) weight:UIFontWeightHeavy];
+    CGFloat speedW = round((compactScreen ? 36.0 : 48.0) * sc);
+    self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:MAX(11.0, round((compactScreen ? 22.0 : 30.0) * sc)) weight:UIFontWeightHeavy];
     if (!self.sourceHintLabel.hidden) {
-        self.speedLabel.frame = CGRectMake(x, 2.0, speedW, mainH * 0.64);
+        self.speedLabel.frame = CGRectMake(x, 1.0, speedW, mainH * 0.64);
         self.sourceHintLabel.frame = CGRectMake(x, mainH * 0.64, speedW, mainH * 0.28);
     } else {
         self.speedLabel.frame = CGRectMake(x, 0, speedW, mainH);
     }
-    x += speedW + 4.0;
+    x += speedW + MAX(2.0, round(4.0 * sc));
 
     // 3. Divider + Alert Slots (or temporary notice)
     if (!self.dividerView.hidden) {
         self.dividerView.frame = CGRectMake(x, mainH * 0.18, 1.0, mainH * 0.64);
-        x += 6.0;
+        x += MAX(4.0, round(6.0 * sc));
 
         if (!self.noticeLabel.hidden) {
             self.noticeLabel.frame = CGRectMake(x, 0, MAX(10.0, totalW - x - padX), mainH);
@@ -850,14 +880,15 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
                 if (!sv.hidden) visibleCount++;
             }
             if (visibleCount > 0) {
-                CGFloat slotGap = compactScreen ? 4.0 : 6.0;
-                CGFloat availW = MAX(24.0, totalW - x - padX);
-                CGFloat slotW = MIN(compactScreen ? 38.0 : 46.0,
+                CGFloat slotGap = MAX(2.0, round((compactScreen ? 4.0 : 6.0) * sc));
+                CGFloat availW = MAX(18.0, totalW - x - padX);
+                CGFloat slotW = MIN(round((compactScreen ? 38.0 : 46.0) * sc),
                                     (availW - (visibleCount - 1) * slotGap) / (CGFloat)visibleCount);
-                CGFloat slotH = mainH - 6.0;
+                CGFloat slotPadY = MAX(2.0, round(3.0 * sc));
+                CGFloat slotH = MAX(16.0, mainH - slotPadY * 2.0);
                 for (CPSHUDAlertSlotView *sv in self.slotViews) {
                     if (sv.hidden) continue;
-                    sv.frame = CGRectMake(x, 3.0, slotW, slotH);
+                    sv.frame = CGRectMake(x, slotPadY, slotW, slotH);
                     x += slotW + slotGap;
                 }
             }
@@ -866,8 +897,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     // ---- Layout Bottom R411 Lane Guidance Pill ----
     if (showLanes) {
-        CGFloat perLane = compactScreen ? 26.0 : 34.0;
-        CGFloat lw = MIN(totalW, 20.0 + self.activeLanes.count * perLane);
+        CGFloat perLane = round((compactScreen ? 26.0 : 34.0) * sc);
+        CGFloat lw = MIN(totalW, round(20.0 * sc) + self.activeLanes.count * perLane);
         self.lanePillView.frame = CGRectMake((totalW - lw) * 0.5, mainH + laneGap, lw, laneH);
         self.lanePillView.layer.cornerRadius = laneH * 0.5;
         self.laneBlurView.frame = self.lanePillView.bounds;

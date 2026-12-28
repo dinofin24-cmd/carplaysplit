@@ -9,6 +9,9 @@
 @interface CPSDefaultAppsModalController : UITableViewController
 @end
 
+@interface CPSPerAppScaleModalController : UITableViewController <UISearchBarDelegate>
+@end
+
 // Tab 2 Modals
 @interface CPSHUDSignsController : UITableViewController
 @end

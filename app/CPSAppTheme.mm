@@ -173,6 +173,29 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
     return r;
 }
 
++ (instancetype)sliderRow:(NSString *)title
+                      min:(CGFloat)minVal
+                      max:(CGFloat)maxVal
+                     step:(CGFloat)step
+             defaultValue:(CGFloat)defaultVal
+                   accent:(UIColor *)accent
+                      get:(CGFloat (^)(void))getter
+             onLiveChange:(void (^)(CGFloat value))onLiveChange
+                 onCommit:(void (^)(CGFloat value))onCommit {
+    CPSSettingRow *r = [[CPSSettingRow alloc] init];
+    r.kind = CPSRowKindSlider;
+    r.title = title;
+    r.sliderMin = minVal;
+    r.sliderMax = maxVal;
+    r.sliderStep = step;
+    r.sliderDefault = defaultVal;
+    r.accentColor = accent;
+    r.sliderGetter = getter;
+    r.sliderLiveChanged = onLiveChange;
+    r.sliderCommitted = onCommit;
+    return r;
+}
+
 + (instancetype)modalRow:(NSString *)title
                   symbol:(NSString *)symbol
                     tint:(UIColor *)tint
@@ -284,6 +307,146 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
 
 @end
 
+#pragma mark - Slider Cell
+
+@interface CPSSliderTableCell : UITableViewCell
+@property (nonatomic, strong) UILabel *captionLabel;
+@property (nonatomic, strong) UIButton *valuePill;
+@property (nonatomic, strong) UILabel *minLabel;
+@property (nonatomic, strong) UILabel *maxLabel;
+@property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) UIColor *accentColor;
+@property (nonatomic, assign) CGFloat minVal;
+@property (nonatomic, assign) CGFloat maxVal;
+@property (nonatomic, assign) CGFloat stepVal;
+@property (nonatomic, assign) CGFloat defaultVal;
+@property (nonatomic, assign) NSInteger lastPercent;
+@property (nonatomic, copy) void (^onLiveChange)(CGFloat value);
+@property (nonatomic, copy) void (^onCommit)(CGFloat value);
+@end
+
+@implementation CPSSliderTableCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = CPSOLEDCardBg();
+
+        _captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _captionLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        _captionLabel.textColor = CPSOLEDTextPrimary();
+        [self.contentView addSubview:_captionLabel];
+
+        _valuePill = [UIButton buttonWithType:UIButtonTypeSystem];
+        _valuePill.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBold];
+        _valuePill.layer.cornerRadius = 12.0;
+        _valuePill.layer.borderWidth = 1.0;
+        _valuePill.clipsToBounds = YES;
+        [_valuePill addTarget:self action:@selector(handleResetTap) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_valuePill];
+
+        _minLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _minLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _minLabel.textColor = CPSOLEDTextMuted();
+        [self.contentView addSubview:_minLabel];
+
+        _maxLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _maxLabel.textAlignment = NSTextAlignmentRight;
+        _maxLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _maxLabel.textColor = CPSOLEDTextMuted();
+        [self.contentView addSubview:_maxLabel];
+
+        _slider = [[UISlider alloc] initWithFrame:CGRectZero];
+        _slider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        _slider.continuous = YES;
+        [_slider addTarget:self action:@selector(handleSliderChanged) forControlEvents:UIControlEventValueChanged];
+        [_slider addTarget:self action:@selector(handleSliderCommit)
+          forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+        [self.contentView addSubview:_slider];
+    }
+    return self;
+}
+
+- (CGFloat)snappedValue:(float)raw {
+    CGFloat v = (CGFloat)raw;
+    if (self.stepVal > 0.0001) {
+        v = round(v / self.stepVal) * self.stepVal;
+    }
+    return MIN(MAX(v, self.minVal), self.maxVal);
+}
+
+- (void)updateBadgeForValue:(CGFloat)v {
+    NSInteger pct = (NSInteger)llround(v * 100.0);
+    self.lastPercent = pct;
+    UIColor *accent = self.accentColor ?: CPSOLEDEmerald();
+    [self.valuePill setTitle:[NSString stringWithFormat:@"%ld%%", (long)pct] forState:UIControlStateNormal];
+    [self.valuePill setTitleColor:accent forState:UIControlStateNormal];
+    self.valuePill.backgroundColor = [accent colorWithAlphaComponent:0.18];
+    self.valuePill.layer.borderColor = [accent colorWithAlphaComponent:0.55].CGColor;
+}
+
+- (void)configureWithRow:(CPSSettingRow *)row {
+    self.captionLabel.text = row.title ?: @"";
+    self.accentColor = row.accentColor ?: CPSOLEDEmerald();
+    self.minVal = row.sliderMin;
+    self.maxVal = MAX(row.sliderMin + 0.05, row.sliderMax);
+    self.stepVal = (row.sliderStep > 0.0001) ? row.sliderStep : 0.05;
+    self.defaultVal = MIN(MAX(row.sliderDefault, self.minVal), self.maxVal);
+    self.onLiveChange = row.sliderLiveChanged;
+    self.onCommit = row.sliderCommitted;
+
+    self.minLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(self.minVal * 100.0)];
+    self.maxLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(self.maxVal * 100.0)];
+    self.slider.minimumValue = (float)self.minVal;
+    self.slider.maximumValue = (float)self.maxVal;
+    self.slider.minimumTrackTintColor = self.accentColor;
+
+    CGFloat cur = row.sliderGetter ? row.sliderGetter() : self.defaultVal;
+    cur = [self snappedValue:(float)cur];
+    self.slider.value = (float)cur;
+    [self updateBadgeForValue:cur];
+}
+
+- (void)handleSliderChanged {
+    CGFloat snapped = [self snappedValue:self.slider.value];
+    NSInteger pct = (NSInteger)llround(snapped * 100.0);
+    if (pct != self.lastPercent) {
+        [self updateBadgeForValue:snapped];
+        if (self.onLiveChange) self.onLiveChange(snapped);
+    }
+}
+
+- (void)handleSliderCommit {
+    CGFloat snapped = [self snappedValue:self.slider.value];
+    self.slider.value = (float)snapped;
+    [self updateBadgeForValue:snapped];
+    if (self.onCommit) self.onCommit(snapped);
+}
+
+- (void)handleResetTap {
+    CGFloat def = [self snappedValue:(float)self.defaultVal];
+    self.slider.value = (float)def;
+    [self updateBadgeForValue:def];
+    if (self.onLiveChange) self.onLiveChange(def);
+    if (self.onCommit) self.onCommit(def);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat pillW = 64.0;
+    self.valuePill.frame = CGRectMake(w - 16.0 - pillW, 10.0, pillW, 24.0);
+    self.captionLabel.frame = CGRectMake(16.0, 11.0, MAX(80.0, CGRectGetMinX(self.valuePill.frame) - 24.0), 22.0);
+
+    CGFloat sliderY = 42.0;
+    self.minLabel.frame = CGRectMake(16.0, sliderY + 9.0, 34.0, 14.0);
+    self.maxLabel.frame = CGRectMake(w - 16.0 - 40.0, sliderY + 9.0, 40.0, 14.0);
+    self.slider.frame = CGRectMake(52.0, sliderY, MAX(80.0, w - 52.0 - 60.0), 32.0);
+}
+
+@end
+
 #pragma mark - Base OLED Settings Table Controller
 
 static UIImage *CPSMakeRoundedSymbolBadge(NSString *symbolName, UIColor *tint) {
@@ -385,6 +548,9 @@ static UIImage *CPSMakeRoundedSymbolBadge(NSString *symbolName, UIColor *tint) {
     if (row.kind == CPSRowKindSegment) {
         return row.title.length ? 74.0 : 54.0;
     }
+    if (row.kind == CPSRowKindSlider) {
+        return 82.0;
+    }
     return 52.0;
 }
 
@@ -398,6 +564,15 @@ static UIImage *CPSMakeRoundedSymbolBadge(NSString *symbolName, UIColor *tint) {
         }
         NSInteger cur = row.segmentGetter ? row.segmentGetter() : 0;
         [cell configureWithTitle:row.title items:row.segmentTitles selectedIndex:cur onChange:row.segmentSetter];
+        return cell;
+    }
+
+    if (row.kind == CPSRowKindSlider) {
+        CPSSliderTableCell *cell = [tableView dequeueReusableCellWithIdentifier:@"CPSSliderCell"];
+        if (!cell) {
+            cell = [[CPSSliderTableCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"CPSSliderCell"];
+        }
+        [cell configureWithRow:row];
         return cell;
     }
 

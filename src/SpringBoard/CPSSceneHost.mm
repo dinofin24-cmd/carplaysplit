@@ -552,35 +552,52 @@
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (scalingMode == CPSScalingModeNativeResize) {
-        // Native Scene Resize + iPhone 11 Pro Max (@3x, 4GB RAM) GPU/VRAM Ceiling Optimizer
-        CGFloat prefScale = prefs.contentScale * self.zoomScale;
-        CGFloat minPaneW = (targetFrame.size.width < 220.0) ? 320.0 :
-                           (targetFrame.size.width < 320.0) ? 375.0 : minPhoneW;
+        // Per-app UI Phone Scaling (50% .. 150%) + iPhone 11 Pro Max (@3x, 4GB RAM) GPU/VRAM Safety Ceiling
+        CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
+        CGFloat basePhoneW = (targetFrame.size.width < 220.0) ? 340.0 :
+                             (targetFrame.size.width < 340.0) ? 390.0 : minPhoneW;
 
-        effScale = MIN(prefScale, MIN(targetFrame.size.width / minPaneW, targetFrame.size.height / 440.0));
-        if ((targetFrame.size.width / MAX(effScale, 0.01)) > maxSafeW) {
-            effScale = targetFrame.size.width / maxSafeW;
+        CGFloat baseScale = MIN(targetFrame.size.width / basePhoneW, targetFrame.size.height / 440.0);
+        baseScale = MAX(0.32, MIN(baseScale, 1.0));
+
+        CGFloat desiredScale = MAX(0.20, baseScale * userScale);
+        CGFloat lw = round(targetFrame.size.width / desiredScale);
+        CGFloat lh = round(targetFrame.size.height / desiredScale);
+
+        // Floor for high zoom (125%-150%) so iOS UI layouts never squash/break
+        if (lw < 280.0) {
+            lw = 280.0;
+            desiredScale = targetFrame.size.width / lw;
+            lh = round(targetFrame.size.height / MAX(desiredScale, 0.05));
         }
-        effScale = MAX(effScale, 0.22);
-
-        CGFloat lw = MAX(minPaneW, round(targetFrame.size.width / effScale));
-        effScale = targetFrame.size.width / lw;
-        CGFloat lh = MAX(320.0, round(targetFrame.size.height / effScale));
-
-        // Hard @3x VRAM ceiling: cap logicalH <= 680pt to cut Metal render buffer ~48% on iPhone 11 Pro Max
-        if (prefs.gpu3xThermalCapEnabled && lh > 680.0) {
-            CGFloat aspect = targetFrame.size.width / MAX(targetFrame.size.height, 1.0);
-            lw = MAX(320.0, MIN(maxSafeW, round(680.0 * aspect)));
-            lh = MIN(680.0, MAX(320.0, round(targetFrame.size.height / MAX(targetFrame.size.width / lw, 0.05))));
-            effScale = MIN(targetFrame.size.width / lw, targetFrame.size.height / lh);
+        if (lh < 260.0) {
+            lh = 260.0;
+            desiredScale = targetFrame.size.height / lh;
+            lw = round(targetFrame.size.width / MAX(desiredScale, 0.05));
         }
+
+        // Upper ceiling for zoomed-out (50%-75%) so @3x Metal render buffers stay safe on 4GB RAM
+        CGFloat maxLogicalH = prefs.gpu3xThermalCapEnabled ? 820.0 : 1050.0;
+        if (lw > maxSafeW) {
+            lw = maxSafeW;
+            desiredScale = targetFrame.size.width / lw;
+            lh = round(targetFrame.size.height / MAX(desiredScale, 0.05));
+        }
+        if (lh > maxLogicalH) {
+            lh = maxLogicalH;
+            desiredScale = targetFrame.size.height / lh;
+            lw = MAX(280.0, MIN(maxSafeW, round(targetFrame.size.width / MAX(desiredScale, 0.05))));
+        }
+
+        effScale = MIN(targetFrame.size.width / MAX(lw, 1.0), targetFrame.size.height / MAX(lh, 1.0));
         logicalSize = CGSizeMake(lw, lh);
     } else {
         // Aspect-Scale Fallback for fixed-layout apps
+        CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
         logicalSize = UIInterfaceOrientationIsLandscape(orientation)
             ? CGSizeMake(MAX(phoneSize.width, phoneSize.height), MIN(phoneSize.width, phoneSize.height))
             : CGSizeMake(MIN(phoneSize.width, phoneSize.height), MAX(phoneSize.width, phoneSize.height));
-        effScale = MIN(targetFrame.size.width / logicalSize.width, targetFrame.size.height / logicalSize.height) * self.zoomScale;
+        effScale = MIN(targetFrame.size.width / logicalSize.width, targetFrame.size.height / logicalSize.height) * userScale;
     }
 
     self.lastLogicalFrame = CGRectMake(0, 0, logicalSize.width, logicalSize.height);
