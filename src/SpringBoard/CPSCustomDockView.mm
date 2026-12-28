@@ -132,7 +132,7 @@
         _homeButton.layer.cornerRadius = 9.0;
         _homeButton.layer.borderWidth = 1.0;
         _homeButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-        UIImageSymbolConfiguration *hCfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIFontWeightBold];
+        UIImageSymbolConfiguration *hCfg = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightBold];
         [_homeButton setImage:[UIImage systemImageNamed:@"house.fill" withConfiguration:hCfg] forState:UIControlStateNormal];
         _homeButton.tintColor = [UIColor whiteColor];
         [_homeButton addTarget:self action:@selector(handleHomeTap) forControlEvents:UIControlEventTouchUpInside];
@@ -272,7 +272,7 @@ static UIImage *CPSDockIconForBundleID(NSString *bid) {
 
     self.slots = resolved;
 
-    UIImageSymbolConfiguration *phCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIFontWeightMedium];
+    UIImageSymbolConfiguration *phCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightMedium];
     UIImage *placeholder = [UIImage systemImageNamed:@"plus.app.fill" withConfiguration:phCfg];
     for (NSUInteger i = 0; i < self.appButtons.count; i++) {
         UIButton *btn = self.appButtons[i];
@@ -366,7 +366,7 @@ static UIImage *CPSDockIconForBundleID(NSString *bid) {
             break;
     }
 
-    UIImageSymbolConfiguration *tCfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *tCfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
     UIImage *img = [UIImage systemImageNamed:sym withConfiguration:tCfg]
                 ?: [UIImage systemImageNamed:@"thermometer" withConfiguration:tCfg];
     self.thermalIcon.image = img;

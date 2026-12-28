@@ -273,7 +273,7 @@
     }
 
     if (tintOut) *tintOut = tint;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIFontWeightBold];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightBold];
     return [UIImage systemImageNamed:sym withConfiguration:cfg]
         ?: [UIImage systemImageNamed:@"exclamationmark.triangle.fill" withConfiguration:cfg];
 }
