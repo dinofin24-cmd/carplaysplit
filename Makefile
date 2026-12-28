@@ -11,6 +11,7 @@ CarPlaySplitSB_FILES = \
 	src/Common/CPSPreferences.mm \
 	src/Common/CPSRuntimeInspector.mm \
 	src/Common/CPSLunarCalendar.mm \
+	src/Common/CPSQCVNSignRenderer.mm \
 	src/SpringBoard/CPSIPCBridge.mm \
 	src/SpringBoard/CPSDisplayHelper.mm \
 	src/SpringBoard/CPSSceneHost.mm \

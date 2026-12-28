@@ -1,6 +1,7 @@
 #import "CPSRootListController.h"
 #import "CPSLogProbeViewerController.h"
 #import "CPSDockAppPickerController.h"
+#import "CPSHUDSignsController.h"
 #import "CPSCommon.h"
 #import "CPSPreferences.h"
 #import <Preferences/PSSpecifier.h>
@@ -8,6 +9,11 @@
 #include <unistd.h>
 
 extern char **environ;
+
+@interface PSListController (CPSPrivate)
+- (PSSpecifier *)specifierForID:(NSString *)identifier;
+- (void)reloadSpecifier:(PSSpecifier *)specifier animated:(BOOL)animated;
+@end
 
 @implementation CPSRootListController
 
@@ -27,6 +33,18 @@ extern char **environ;
     [super viewWillAppear:animated];
     [[CPSPreferences sharedInstance] reload];
     [self setupHeaderCard];
+    [self refreshHUDSignsButtonTitle];
+}
+
+- (void)refreshHUDSignsButtonTitle {
+    if (![self respondsToSelector:@selector(specifierForID:)]) return;
+    PSSpecifier *spec = [self specifierForID:@"HUDSignsButton"];
+    if (!spec) return;
+    NSUInteger onCount = CPSHUDSignEnabledCount([CPSPreferences sharedInstance].hudEnabledSignMask);
+    spec.name = [NSString stringWithFormat:@"Chọn 16 loại biển cảnh báo (%lu/16 bật)", (unsigned long)onCount];
+    if ([self respondsToSelector:@selector(reloadSpecifier:animated:)]) {
+        [self reloadSpecifier:spec animated:NO];
+    }
 }
 
 - (UITableView *)cps_resolvedTableView {
@@ -79,7 +97,7 @@ extern char **environ;
 
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(86.0, 40.0, card.bounds.size.width - 100.0, 36.0)];
     sub.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    sub.text = @"iPhone 11 / 11 Pro Max • iOS 26.0.1\nDopamine 3.0 Rootless (Dock 4 vị trí & HUD)";
+    sub.text = @"iPhone 11 / 11 Pro Max • iOS 26.0.1\nDopamine 3.0 Rootless (Dock 4 vị trí & HUD 16 biển)";
     sub.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     sub.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     sub.numberOfLines = 2;
@@ -120,10 +138,20 @@ extern char **environ;
     }
 }
 
+- (void)openHUDSignsPicker {
+    CPSHUDSignsController *vc = [[CPSHUDSignsController alloc] init];
+    if (self.navigationController) {
+        [self.navigationController pushViewController:vc animated:YES];
+    } else {
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        [self presentViewController:nav animated:YES completion:nil];
+    }
+}
+
 - (void)testTrafficHUDDemo {
     notify_post(kCPSDarwinHUDTestDemo);
     [self showToastTitle:@"Mô phỏng HUD giao thông"
-                 message:@"Đã kích hoạt xem thử viên thuốc HUD trong mờ (QCVN 60 + Cam phạt nguội / Cam đèn đỏ) trong 10 giây."];
+                 message:@"Đã kích hoạt xem thử HUD kính mờ viền xanh (60 | 54 | 80/200m | Cam/350m + làn R411) trong 11 giây theo đúng danh sách 16 biển bạn đang bật."];
 }
 
 - (void)toggleDeskSimulator {

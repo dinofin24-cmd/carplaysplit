@@ -20,7 +20,9 @@
                                     speedLimit:(NSInteger)speedLimit
                                      alertCode:(NSString *)alertCode
                                 distanceMeters:(NSInteger)distanceMeters
+                                    badgeValue:(NSInteger)badgeValue
                                     alertTitle:(NSString *)alertTitle;
+- (void)ipcBridgeDidReceiveHUDLaneSpec:(NSString *)laneSpec fromBundleID:(NSString *)bundleID;
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
 @end

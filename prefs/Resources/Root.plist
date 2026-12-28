@@ -176,6 +176,16 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>HUDSignsButton</string>
+			<key>label</key>
+			<string>Chọn 16 loại biển cảnh báo HUD...</string>
+			<key>action</key>
+			<string>openHUDSignsPicker</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
 			<false/>

@@ -1,27 +1,283 @@
 #import "CPSTrafficHUDView.h"
+#import <CoreGraphics/CoreGraphics.h>
+#include <math.h>
+
+#pragma mark - Active Alert Slot Model
+
+@interface CPSHUDAlertItem : NSObject
+@property (nonatomic, assign) CPSHUDSignType signType;
+@property (nonatomic, assign) NSInteger badgeValue;
+@property (nonatomic, assign) NSInteger distanceMeters;
+@property (nonatomic, assign) BOOL exitVariant;
+@property (nonatomic, assign) NSTimeInterval expiresAt;
+@end
+
+@implementation CPSHUDAlertItem
+@end
+
+#pragma mark - Individual Vertical Alert Slot View (QCVN Sign + Distance Pill)
+
+@interface CPSHUDAlertSlotView : UIView
+@property (nonatomic, strong) UIImageView *signImageView;
+@property (nonatomic, strong) UILabel *distancePillLabel;
+@property (nonatomic, assign) BOOL urgentStyle;
+@end
+
+@implementation CPSHUDAlertSlotView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        _signImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _signImageView.contentMode = UIViewContentModeScaleAspectFit;
+        [self addSubview:_signImageView];
+
+        _distancePillLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _distancePillLabel.textAlignment = NSTextAlignmentCenter;
+        _distancePillLabel.textColor = [UIColor whiteColor];
+        _distancePillLabel.clipsToBounds = YES;
+        _distancePillLabel.adjustsFontSizeToFitWidth = YES;
+        _distancePillLabel.minimumScaleFactor = 0.72;
+        [self addSubview:_distancePillLabel];
+    }
+    return self;
+}
+
+- (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize compactScreen:(BOOL)compactScreen {
+    self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
+                                                      signSize,
+                                                      item.badgeValue,
+                                                      YES,
+                                                      item.exitVariant);
+    self.urgentStyle = CPSHUDSignUsesUrgentDistancePill(item.signType);
+
+    if (item.distanceMeters > 0) {
+        self.distancePillLabel.hidden = NO;
+        self.distancePillLabel.text = (item.distanceMeters >= 1000)
+            ? [NSString stringWithFormat:@"%.1fkm", item.distanceMeters / 1000.0]
+            : [NSString stringWithFormat:@"%ldm", (long)item.distanceMeters];
+    } else {
+        self.distancePillLabel.hidden = YES;
+    }
+
+    self.distancePillLabel.font = [UIFont monospacedDigitSystemFontOfSize:(compactScreen ? 8.5 : 10.0) weight:UIFontWeightHeavy];
+    if (self.urgentStyle) {
+        self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.91 green:0.28 blue:0.14 alpha:0.96];
+        self.distancePillLabel.layer.borderWidth = 0.8;
+        self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.42 alpha:0.65].CGColor;
+    } else {
+        self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.09 green:0.15 blue:0.22 alpha:0.86];
+        self.distancePillLabel.layer.borderWidth = 0.9;
+        self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:0.62 green:0.78 blue:0.95 alpha:0.52].CGColor;
+    }
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 6.0 || h < 6.0) return;
+
+    if (self.distancePillLabel.hidden) {
+        CGFloat s = MIN(w - 2.0, h - 4.0);
+        self.signImageView.frame = CGRectMake((w - s) * 0.5, (h - s) * 0.5, s, s);
+        return;
+    }
+
+    CGFloat pillH = (h < 40.0) ? 12.5 : 14.5;
+    CGFloat gap = 1.5;
+    CGFloat signD = MIN(w - 4.0, MAX(16.0, h - pillH - gap));
+    CGFloat topY = MAX(0.0, (h - (signD + gap + pillH)) * 0.5);
+
+    self.signImageView.frame = CGRectMake((w - signD) * 0.5, topY, signD, signD);
+    self.distancePillLabel.frame = CGRectMake(1.0, topY + signD + gap, w - 2.0, pillH);
+    self.distancePillLabel.layer.cornerRadius = pillH * 0.5;
+}
+
+@end
+
+#pragma mark - Bottom R411 Lane Guidance Canvas View
+
+@interface CPSLaneGuidanceView : UIView
+@property (nonatomic, copy) NSArray<NSDictionary *> *lanes; // @[@{@"dirs": @"SL", @"active": @YES}, ...]
+@end
+
+@implementation CPSLaneGuidanceView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.opaque = NO;
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+    }
+    return self;
+}
+
+- (void)setLanes:(NSArray<NSDictionary *> *)lanes {
+    _lanes = [lanes copy];
+    [self setNeedsDisplay];
+}
+
+static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CGFloat size) {
+    CGFloat a1 = angleRad + M_PI - 0.58;
+    CGFloat a2 = angleRad + M_PI + 0.58;
+    UIBezierPath *head = [UIBezierPath bezierPath];
+    head.lineWidth = MAX(2.0, size * 0.36);
+    head.lineCapStyle = kCGLineCapRound;
+    head.lineJoinStyle = kCGLineJoinRound;
+    [head moveToPoint:CGPointMake(tip.x + cos(a1) * size, tip.y + sin(a1) * size)];
+    [head addLineToPoint:tip];
+    [head addLineToPoint:CGPointMake(tip.x + cos(a2) * size, tip.y + sin(a2) * size)];
+    [head stroke];
+}
+
+- (void)drawRect:(CGRect)rect {
+    NSUInteger count = self.lanes.count;
+    if (count == 0) return;
+
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGFloat w = rect.size.width;
+    CGFloat h = rect.size.height;
+    CGFloat padX = 10.0;
+    CGFloat usableW = MAX(10.0, w - padX * 2.0);
+    CGFloat laneW = usableW / (CGFloat)count;
+    CGFloat topY = h * 0.22;
+    CGFloat stemBottomY = h * 0.75;
+    CGFloat barY = h * 0.87;
+    CGFloat strokeW = (h < 28.0) ? 2.1 : 2.7;
+    CGFloat headSz = (h < 28.0) ? 4.4 : 5.6;
+
+    // 1. Dashed vertical dividers between lanes
+    CGContextSaveGState(ctx);
+    CGFloat dash[] = {3.2, 3.0};
+    CGContextSetLineDash(ctx, 0, dash, 2);
+    CGContextSetLineWidth(ctx, 1.3);
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:0.74 alpha:0.55].CGColor);
+    for (NSUInteger i = 1; i < count; i++) {
+        CGFloat x = padX + laneW * (CGFloat)i;
+        CGContextMoveToPoint(ctx, x, h * 0.16);
+        CGContextAddLineToPoint(ctx, x, h * 0.84);
+    }
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    // 2. Lane arrows + emerald active bottom bars
+    for (NSUInteger i = 0; i < count; i++) {
+        NSDictionary *lane = self.lanes[i];
+        NSString *dirs = [lane[@"dirs"] uppercaseString] ?: @"S";
+        BOOL active = [lane[@"active"] boolValue];
+
+        CGFloat cx = padX + laneW * ((CGFloat)i + 0.5);
+        UIColor *arrowCol = active
+            ? [UIColor colorWithWhite:0.98 alpha:0.98]
+            : [UIColor colorWithWhite:0.68 alpha:0.46];
+        [arrowCol setStroke];
+
+        BOOL hasS = [dirs containsString:@"S"];
+        BOOL hasL = [dirs containsString:@"L"];
+        BOOL hasR = [dirs containsString:@"R"];
+        BOOL hasU = [dirs containsString:@"U"];
+
+        // Shared lower stem
+        CGFloat branchY = h * 0.53;
+        UIBezierPath *stem = [UIBezierPath bezierPath];
+        stem.lineWidth = strokeW;
+        stem.lineCapStyle = kCGLineCapRound;
+        [stem moveToPoint:CGPointMake(cx, stemBottomY)];
+        [stem addLineToPoint:CGPointMake(cx, hasS ? topY : branchY)];
+        [stem stroke];
+
+        if (hasS) {
+            CPSDrawArrowHead(ctx, CGPointMake(cx, topY), -M_PI_2, headSz);
+        }
+
+        if (hasL) {
+            CGFloat lx = cx - MIN(laneW * 0.30, h * 0.30);
+            CGFloat ly = h * 0.34;
+            UIBezierPath *lp = [UIBezierPath bezierPath];
+            lp.lineWidth = strokeW;
+            lp.lineCapStyle = kCGLineCapRound;
+            lp.lineJoinStyle = kCGLineJoinRound;
+            [lp moveToPoint:CGPointMake(cx, branchY)];
+            [lp addQuadCurveToPoint:CGPointMake(lx, ly) controlPoint:CGPointMake(cx, ly)];
+            [lp stroke];
+            CPSDrawArrowHead(ctx, CGPointMake(lx, ly), M_PI, headSz * 0.92);
+        }
+
+        if (hasR) {
+            CGFloat rx = cx + MIN(laneW * 0.30, h * 0.30);
+            CGFloat ry = h * 0.34;
+            UIBezierPath *rp = [UIBezierPath bezierPath];
+            rp.lineWidth = strokeW;
+            rp.lineCapStyle = kCGLineCapRound;
+            rp.lineJoinStyle = kCGLineJoinRound;
+            [rp moveToPoint:CGPointMake(cx, branchY)];
+            [rp addQuadCurveToPoint:CGPointMake(rx, ry) controlPoint:CGPointMake(cx, ry)];
+            [rp stroke];
+            CPSDrawArrowHead(ctx, CGPointMake(rx, ry), 0.0, headSz * 0.92);
+        }
+
+        if (hasU) {
+            CGFloat ux = cx - MIN(laneW * 0.28, h * 0.26);
+            UIBezierPath *up = [UIBezierPath bezierPath];
+            up.lineWidth = strokeW;
+            up.lineCapStyle = kCGLineCapRound;
+            [up moveToPoint:CGPointMake(cx, branchY)];
+            [up addArcWithCenter:CGPointMake((cx + ux) * 0.5, h * 0.38)
+                          radius:(cx - ux) * 0.5
+                      startAngle:0
+                        endAngle:M_PI
+                       clockwise:NO];
+            [up addLineToPoint:CGPointMake(ux, h * 0.62)];
+            [up stroke];
+            CPSDrawArrowHead(ctx, CGPointMake(ux, h * 0.62), M_PI_2, headSz * 0.85);
+        }
+
+        // Glowing emerald green underline bar for active recommended lane
+        if (active) {
+            CGFloat barW = MIN(laneW * 0.62, 18.0);
+            CGFloat barH = (h < 28.0) ? 2.4 : 3.0;
+            UIBezierPath *bar = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(cx - barW * 0.5, barY - barH * 0.5, barW, barH)
+                                                           cornerRadius:barH * 0.5];
+            [[UIColor colorWithRed:0.20 green:0.92 blue:0.48 alpha:0.98] setFill];
+            [bar fill];
+        }
+    }
+}
+
+@end
+
+#pragma mark - Main Glass-Pill Traffic Alert HUD View
 
 @interface CPSTrafficHUDView ()
-@property (nonatomic, strong) UIVisualEffectView *blurBg;
+@property (nonatomic, strong) UIView *mainPillView;
+@property (nonatomic, strong) UIVisualEffectView *mainBlurView;
+@property (nonatomic, strong) UIView *mainTintOverlay;
+@property (nonatomic, strong) UIImageView *limitSignView;
 @property (nonatomic, strong) UILabel *speedLabel;
-@property (nonatomic, strong) UILabel *unitLabel;
-@property (nonatomic, strong) UILabel *sourceTagLabel;
+@property (nonatomic, strong) UILabel *sourceHintLabel;
+@property (nonatomic, strong) UIView *dividerView;
+@property (nonatomic, strong) NSArray<CPSHUDAlertSlotView *> *slotViews;
+@property (nonatomic, strong) UILabel *noticeLabel;
 
-@property (nonatomic, strong) UIView *limitCircle;
-@property (nonatomic, strong) UILabel *limitLabel;
-
-@property (nonatomic, strong) UIView *alertDivider;
-@property (nonatomic, strong) UIImageView *alertIconView;
-@property (nonatomic, strong) UILabel *alertTitleLabel;
-@property (nonatomic, strong) UILabel *alertDistLabel;
+@property (nonatomic, strong) UIView *lanePillView;
+@property (nonatomic, strong) UIVisualEffectView *laneBlurView;
+@property (nonatomic, strong) UIView *laneTintOverlay;
+@property (nonatomic, strong) CPSLaneGuidanceView *laneCanvasView;
 
 @property (nonatomic, assign) NSInteger speedKmh;
 @property (nonatomic, assign) NSInteger speedLimit;
-@property (nonatomic, copy) NSString *alertCode;
-@property (nonatomic, copy) NSString *alertTitle;
-@property (nonatomic, assign) NSInteger distanceMeters;
 @property (nonatomic, copy) NSString *sourceTag;
+@property (nonatomic, copy) NSString *temporaryNotice;
+@property (nonatomic, strong) NSMutableArray<CPSHUDAlertItem *> *activeAlerts;
+@property (nonatomic, copy) NSArray<NSDictionary *> *activeLanes;
+@property (nonatomic, assign) NSTimeInterval lanesExpiresAt;
 
-@property (nonatomic, strong) NSTimer *alertExpiryTimer;
+@property (nonatomic, strong) NSTimer *expirySweepTimer;
+@property (nonatomic, strong) NSTimer *noticeTimer;
 @property (nonatomic, strong) NSTimer *flashTimer;
 @property (nonatomic, assign) BOOL flashPhase;
 @property (nonatomic, assign) BOOL isOverspeed;
@@ -35,82 +291,101 @@
     if (self) {
         _speedKmh = -1;
         _speedLimit = 0;
-        _sourceTag = @"VM";
+        _sourceTag = @"HUD";
         _configuredSource = CPSHUDSourceAuto;
+        _enabledSignMask = kCPSHUDSignMaskAll;
+        _activeAlerts = [NSMutableArray array];
 
-        self.clipsToBounds = YES;
-        self.layer.borderWidth = 1.1;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+        self.backgroundColor = [UIColor clearColor];
+        self.clipsToBounds = NO;
 
-        _blurBg = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-        [self addSubview:_blurBg];
+        // ---- 1. Top Main Frosted Glass Pill (Matching reference photo-1) ----
+        _mainPillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _mainPillView.clipsToBounds = YES;
+        _mainPillView.layer.borderWidth = 1.3;
+        _mainPillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72].CGColor;
+        [self addSubview:_mainPillView];
 
-        // Live Speed (km/h)
+        _mainBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _mainBlurView.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_mainBlurView];
+
+        _mainTintOverlay = [[UIView alloc] initWithFrame:CGRectZero];
+        _mainTintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.52];
+        _mainTintOverlay.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_mainTintOverlay];
+
+        // Current Speed Limit Circular QCVN Badge (Leftmost)
+        _limitSignView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _limitSignView.contentMode = UIViewContentModeScaleAspectFit;
+        _limitSignView.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_limitSignView];
+
+        // Big Bold Live GPS Speed Digits
         _speedLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _speedLabel.text = @"--";
         _speedLabel.textAlignment = NSTextAlignmentCenter;
-        _speedLabel.textColor = [UIColor whiteColor];
-        _speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:17.0 weight:UIFontWeightHeavy];
-        [self addSubview:_speedLabel];
+        _speedLabel.textColor = [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
+        _speedLabel.adjustsFontSizeToFitWidth = YES;
+        _speedLabel.minimumScaleFactor = 0.72;
+        _speedLabel.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_speedLabel];
 
-        _unitLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _unitLabel.text = @"km/h";
-        _unitLabel.textAlignment = NSTextAlignmentCenter;
-        _unitLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
-        _unitLabel.font = [UIFont systemFontOfSize:7.5 weight:UIFontWeightSemibold];
-        [self addSubview:_unitLabel];
+        // Subtle source micro-badge (visible only when idle with no GPS lock yet)
+        _sourceHintLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _sourceHintLabel.textAlignment = NSTextAlignmentCenter;
+        _sourceHintLabel.font = [UIFont systemFontOfSize:7.5 weight:UIFontWeightBold];
+        _sourceHintLabel.textColor = [UIColor colorWithRed:0.55 green:0.86 blue:1.0 alpha:0.92];
+        _sourceHintLabel.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_sourceHintLabel];
 
-        _sourceTagLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _sourceTagLabel.text = @"VM";
-        _sourceTagLabel.textAlignment = NSTextAlignmentCenter;
-        _sourceTagLabel.font = [UIFont systemFontOfSize:8.5 weight:UIFontWeightBold];
-        _sourceTagLabel.textColor = [UIColor blackColor];
-        _sourceTagLabel.backgroundColor = [UIColor colorWithRed:0.16 green:0.84 blue:0.60 alpha:0.95];
-        _sourceTagLabel.layer.cornerRadius = 5.0;
-        _sourceTagLabel.clipsToBounds = YES;
-        [self addSubview:_sourceTagLabel];
+        // Subtle vertical divider between Speed block and Upcoming Alert slots
+        _dividerView = [[UIView alloc] initWithFrame:CGRectZero];
+        _dividerView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.24];
+        _dividerView.hidden = YES;
+        _dividerView.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_dividerView];
 
-        // QCVN Red-Border Speed Limit Sign
-        _limitCircle = [[UIView alloc] initWithFrame:CGRectZero];
-        _limitCircle.backgroundColor = [UIColor whiteColor];
-        _limitCircle.layer.borderWidth = 2.6;
-        _limitCircle.layer.borderColor = [UIColor colorWithRed:0.86 green:0.12 blue:0.14 alpha:1.0].CGColor;
-        _limitCircle.hidden = YES;
-        [self addSubview:_limitCircle];
+        // 3 Reusable Upcoming Alert Slot Views
+        NSMutableArray<CPSHUDAlertSlotView *> *slots = [NSMutableArray arrayWithCapacity:3];
+        for (int i = 0; i < 3; i++) {
+            CPSHUDAlertSlotView *sv = [[CPSHUDAlertSlotView alloc] initWithFrame:CGRectZero];
+            sv.hidden = YES;
+            [_mainPillView addSubview:sv];
+            [slots addObject:sv];
+        }
+        _slotViews = slots;
 
-        _limitLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _limitLabel.textAlignment = NSTextAlignmentCenter;
-        _limitLabel.textColor = [UIColor blackColor];
-        _limitLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBlack];
-        _limitLabel.adjustsFontSizeToFitWidth = YES;
-        _limitLabel.minimumScaleFactor = 0.7;
-        [_limitCircle addSubview:_limitLabel];
+        // Temporary status notice label (for long-press source switching)
+        _noticeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _noticeLabel.textColor = [UIColor colorWithRed:0.78 green:0.92 blue:1.0 alpha:1.0];
+        _noticeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+        _noticeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _noticeLabel.hidden = YES;
+        _noticeLabel.userInteractionEnabled = NO;
+        [_mainPillView addSubview:_noticeLabel];
 
-        // Alert Divider + Icon + Title + Distance
-        _alertDivider = [[UIView alloc] initWithFrame:CGRectZero];
-        _alertDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
-        _alertDivider.hidden = YES;
-        [self addSubview:_alertDivider];
+        // ---- 2. Optional Bottom R411 Lane Guidance Pill ----
+        _lanePillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _lanePillView.clipsToBounds = YES;
+        _lanePillView.hidden = YES;
+        _lanePillView.layer.borderWidth = 1.2;
+        _lanePillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72].CGColor;
+        [self addSubview:_lanePillView];
 
-        _alertIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
-        _alertIconView.contentMode = UIViewContentModeScaleAspectFit;
-        _alertIconView.hidden = YES;
-        [self addSubview:_alertIconView];
+        _laneBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _laneBlurView.userInteractionEnabled = NO;
+        [_lanePillView addSubview:_laneBlurView];
 
-        _alertTitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _alertTitleLabel.textColor = [UIColor whiteColor];
-        _alertTitleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
-        _alertTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        _alertTitleLabel.hidden = YES;
-        [self addSubview:_alertTitleLabel];
+        _laneTintOverlay = [[UIView alloc] initWithFrame:CGRectZero];
+        _laneTintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.54];
+        _laneTintOverlay.userInteractionEnabled = NO;
+        [_lanePillView addSubview:_laneTintOverlay];
 
-        _alertDistLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _alertDistLabel.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.32 alpha:1.0];
-        _alertDistLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightHeavy];
-        _alertDistLabel.hidden = YES;
-        [self addSubview:_alertDistLabel];
+        _laneCanvasView = [[CPSLaneGuidanceView alloc] initWithFrame:CGRectZero];
+        [_lanePillView addSubview:_laneCanvasView];
 
-        // Gestures: Drag to move, Tap to toggle compact, Long-press to cycle HUD source
+        // Gestures: Drag anywhere, 1-Tap toggle compact mode, Long-press cycle source
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         [self addGestureRecognizer:pan];
 
@@ -120,6 +395,14 @@
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
         lp.minimumPressDuration = 0.50;
         [self addGestureRecognizer:lp];
+
+        // 1-second lightweight sweep timer to expire timed-out alerts/lanes
+        __weak typeof(self) weakSelf = self;
+        _expirySweepTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
+            [weakSelf sweepExpiredItems];
+        }];
+
+        [self applyVisualStateAnimated:NO];
     }
     return self;
 }
@@ -129,15 +412,29 @@
 }
 
 - (void)stopTimers {
-    [self.alertExpiryTimer invalidate];
-    self.alertExpiryTimer = nil;
+    [self.expirySweepTimer invalidate];
+    self.expirySweepTimer = nil;
+    [self.noticeTimer invalidate];
+    self.noticeTimer = nil;
     [self.flashTimer invalidate];
     self.flashTimer = nil;
 }
 
+// Pass touches outside the visible rounded pills straight through to underlying CarPlay UI
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || self.alpha < 0.05) return nil;
+    if (CGRectContainsPoint(CGRectInset(self.mainPillView.frame, -3.0, -3.0), point)) {
+        return self;
+    }
+    if (!self.lanePillView.hidden && CGRectContainsPoint(CGRectInset(self.lanePillView.frame, -3.0, -3.0), point)) {
+        return self;
+    }
+    return nil;
+}
+
 - (void)setConfiguredSource:(CPSHUDSource)configuredSource {
     _configuredSource = configuredSource;
-    if (self.speedKmh < 0 && !self.alertTitle.length) {
+    if (self.speedKmh < 0 && self.activeAlerts.count == 0) {
         switch (configuredSource) {
             case CPSHUDSourceVietmap: self.sourceTag = @"VM"; break;
             case CPSHUDSourceGOFA:    self.sourceTag = @"GF"; break;
@@ -148,13 +445,94 @@
     }
 }
 
-#pragma mark - Data Updates & Demo
+- (void)setEnabledSignMask:(uint32_t)enabledSignMask {
+    uint32_t clean = (enabledSignMask & kCPSHUDSignMaskAll);
+    if (_enabledSignMask == clean) return;
+    _enabledSignMask = clean;
+    [self applyVisualStateAnimated:YES];
+}
+
+#pragma mark - Filtering & Expiry
+
+- (NSArray<CPSHUDAlertItem *> *)visibleFilteredAlerts {
+    if (self.compactMode) return @[];
+    NSTimeInterval now = CACurrentMediaTime();
+    NSMutableArray<CPSHUDAlertItem *> *list = [NSMutableArray array];
+    for (CPSHUDAlertItem *item in self.activeAlerts) {
+        if (item.expiresAt <= now) continue;
+        if ((self.enabledSignMask & CPSHUDSignBit(item.signType)) == 0) continue;
+        [list addObject:item];
+    }
+
+    // Order: NextSpeed first on left (matching photo-1: [80 200m] then [Cam 350m]), then urgent signs, then advisory
+    [list sortUsingComparator:^NSComparisonResult(CPSHUDAlertItem *a, CPSHUDAlertItem *b) {
+        NSInteger pa = (a.signType == CPSHUDSignNextSpeed) ? 0 : (CPSHUDSignUsesUrgentDistancePill(a.signType) ? 1 : 2);
+        NSInteger pb = (b.signType == CPSHUDSignNextSpeed) ? 0 : (CPSHUDSignUsesUrgentDistancePill(b.signType) ? 1 : 2);
+        if (pa != pb) return (pa < pb) ? NSOrderedAscending : NSOrderedDescending;
+        return (a.signType < b.signType) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+
+    if (list.count > 3) {
+        return [list subarrayWithRange:NSMakeRange(0, 3)];
+    }
+    return list;
+}
+
+- (void)sweepExpiredItems {
+    NSTimeInterval now = CACurrentMediaTime();
+    BOOL changed = NO;
+
+    for (NSInteger i = (NSInteger)self.activeAlerts.count - 1; i >= 0; i--) {
+        if (self.activeAlerts[(NSUInteger)i].expiresAt <= now) {
+            [self.activeAlerts removeObjectAtIndex:(NSUInteger)i];
+            changed = YES;
+        }
+    }
+    if (self.activeLanes.count > 0 && self.lanesExpiresAt > 0 && now >= self.lanesExpiresAt) {
+        self.activeLanes = nil;
+        self.lanesExpiresAt = 0;
+        changed = YES;
+    }
+
+    if (changed) {
+        [self applyVisualStateAnimated:YES];
+    }
+}
+
+#pragma mark - Public Data Updates & Demo Preview
+
+- (void)upsertAlertType:(CPSHUDSignType)type
+             badgeValue:(NSInteger)badgeValue
+         distanceMeters:(NSInteger)distanceMeters
+            exitVariant:(BOOL)exitVariant
+                    ttl:(NSTimeInterval)ttl {
+    NSTimeInterval exp = CACurrentMediaTime() + MAX(2.5, ttl);
+    CPSHUDAlertItem *existing = nil;
+    for (CPSHUDAlertItem *it in self.activeAlerts) {
+        if (it.signType == type) {
+            existing = it;
+            break;
+        }
+    }
+    if (!existing) {
+        existing = [[CPSHUDAlertItem alloc] init];
+        existing.signType = type;
+        [self.activeAlerts addObject:existing];
+    }
+    if (badgeValue > 0 || type != CPSHUDSignNextSpeed) {
+        existing.badgeValue = badgeValue;
+    }
+    existing.distanceMeters = MAX(0, distanceMeters);
+    existing.exitVariant = exitVariant;
+    existing.expiresAt = exp;
+}
 
 - (void)updateSpeedKmh:(NSInteger)speedKmh
             speedLimit:(NSInteger)speedLimit
              alertCode:(NSString *)alertCode
             alertTitle:(NSString *)alertTitle
         distanceMeters:(NSInteger)distanceMeters
+            badgeValue:(NSInteger)badgeValue
              sourceTag:(NSString *)sourceTag {
     if (speedKmh >= 0) {
         self.speedKmh = MIN(speedKmh, 299);
@@ -168,38 +546,58 @@
         self.sourceTag = sourceTag;
     }
 
-    if (alertTitle.length || alertCode.length) {
-        self.alertCode = alertCode ?: @"";
-        self.alertTitle = alertTitle.length ? alertTitle : [self defaultTitleForAlertCode:alertCode];
-        self.distanceMeters = MAX(0, distanceMeters);
-
-        [self.alertExpiryTimer invalidate];
-        __weak typeof(self) weakSelf = self;
-        self.alertExpiryTimer = [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:NO block:^(__unused NSTimer *t) {
-            weakSelf.alertCode = nil;
-            weakSelf.alertTitle = nil;
-            weakSelf.distanceMeters = 0;
-            [weakSelf applyVisualStateAnimated:YES];
-        }];
+    if (alertCode.length) {
+        CPSHUDSignType signType = CPSHUDSignUnclassified;
+        BOOL exitVar = NO;
+        if (CPSHUDSignFromAlertCode(alertCode, &signType, &exitVar)) {
+            NSInteger val = badgeValue;
+            if (signType == CPSHUDSignNextSpeed && val <= 0) {
+                val = [alertTitle integerValue];
+            }
+            NSTimeInterval ttl = (signType == CPSHUDSignNextSpeed) ? 12.0 : 10.0;
+            [self upsertAlertType:signType badgeValue:val distanceMeters:distanceMeters exitVariant:exitVar ttl:ttl];
+        }
     }
 
     [self applyVisualStateAnimated:YES];
 }
 
+- (void)updateLaneGuidanceSpec:(NSString *)laneSpec {
+    if (!laneSpec.length) {
+        self.activeLanes = nil;
+        self.lanesExpiresAt = 0;
+        [self applyVisualStateAnimated:YES];
+        return;
+    }
+
+    NSMutableArray<NSDictionary *> *parsed = [NSMutableArray array];
+    NSArray<NSString *> *parts = [laneSpec componentsSeparatedByString:@","];
+    for (NSString *raw in parts) {
+        NSString *item = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!item.length) continue;
+        NSArray<NSString *> *kv = [item componentsSeparatedByString:@":"];
+        NSString *dirs = kv[0];
+        BOOL active = (kv.count >= 2) ? [kv[1] boolValue] : YES;
+        if (dirs.length) {
+            [parsed addObject:@{@"dirs": dirs, @"active": @(active)}];
+        }
+        if (parsed.count >= 5) break;
+    }
+
+    self.activeLanes = parsed.count ? parsed : nil;
+    self.lanesExpiresAt = parsed.count ? (CACurrentMediaTime() + 10.0) : 0;
+    [self applyVisualStateAnimated:YES];
+}
+
 - (void)showTemporaryNotice:(NSString *)notice sourceTag:(NSString *)sourceTag {
-    self.alertCode = @"notice";
-    self.alertTitle = notice;
-    self.distanceMeters = 0;
+    self.temporaryNotice = notice;
     if (sourceTag.length) self.sourceTag = sourceTag;
 
-    [self.alertExpiryTimer invalidate];
+    [self.noticeTimer invalidate];
     __weak typeof(self) weakSelf = self;
-    self.alertExpiryTimer = [NSTimer scheduledTimerWithTimeInterval:2.4 repeats:NO block:^(__unused NSTimer *t) {
-        if ([weakSelf.alertCode isEqualToString:@"notice"]) {
-            weakSelf.alertCode = nil;
-            weakSelf.alertTitle = nil;
-            [weakSelf applyVisualStateAnimated:YES];
-        }
+    self.noticeTimer = [NSTimer scheduledTimerWithTimeInterval:2.2 repeats:NO block:^(__unused NSTimer *t) {
+        weakSelf.temporaryNotice = nil;
+        [weakSelf applyVisualStateAnimated:YES];
     }];
     [self applyVisualStateAnimated:YES];
 }
@@ -207,136 +605,124 @@
 - (void)runDemoPreview {
     NSUInteger gen = ++self.demoGeneration;
     self.compactMode = NO;
+    self.temporaryNotice = nil;
+    [self.activeAlerts removeAllObjects];
 
     NSString *tag = @"VM";
     if (self.configuredSource == CPSHUDSourceGOFA) tag = @"GF";
     else if (self.configuredSource == CPSHUDSourceWaze) tag = @"WZ";
+    self.sourceTag = tag;
 
-    [self updateSpeedKmh:54 speedLimit:60 alertCode:@"cam_traffic" alertTitle:@"Cam phạt nguội" distanceMeters:300 sourceTag:tag];
+    // Phase 1 (0–4s): Exact photo-1 showcase — [60] 54 | [80 / 200m] [Cam đèn đỏ / 350m] + 3-lane R411 below!
+    self.speedLimit = 60;
+    self.speedKmh = 54;
+    [self upsertAlertType:CPSHUDSignNextSpeed badgeValue:80 distanceMeters:200 exitVariant:NO ttl:4.2];
+    [self upsertAlertType:CPSHUDSignEmergencyCamera badgeValue:0 distanceMeters:350 exitVariant:NO ttl:4.2];
+    [self updateLaneGuidanceSpec:@"SL:1,S:1,SR:1"];
 
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // Phase 2 (4–7.5s): Overspeed red flash + Camera tốc độ + Cấm vượt + Khu dân cư
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!weakSelf || weakSelf.demoGeneration != gen) return;
-        [weakSelf updateSpeedKmh:68 speedLimit:60 alertCode:@"cam_redlight" alertTitle:@"Cam đèn đỏ" distanceMeters:120 sourceTag:tag];
+        [weakSelf.activeAlerts removeAllObjects];
+        weakSelf.speedLimit = 60;
+        weakSelf.speedKmh = 68;
+        [weakSelf upsertAlertType:CPSHUDSignCameraSpeed badgeValue:0 distanceMeters:150 exitVariant:NO ttl:3.8];
+        [weakSelf upsertAlertType:CPSHUDSignNoOvertaking badgeValue:0 distanceMeters:250 exitVariant:NO ttl:3.8];
+        [weakSelf upsertAlertType:CPSHUDSignUrbanArea badgeValue:0 distanceMeters:400 exitVariant:NO ttl:3.8];
+        [weakSelf updateLaneGuidanceSpec:@"L:0,S:1,SR:1"];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+
+    // Phase 3 (7.5–11s): Đường sắt + Trạm thu phí + Cấm rẽ trái
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(7.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!weakSelf || weakSelf.demoGeneration != gen) return;
-        [weakSelf updateSpeedKmh:48 speedLimit:50 alertCode:@"residential_in" alertTitle:@"Khu dân cư" distanceMeters:80 sourceTag:tag];
+        [weakSelf.activeAlerts removeAllObjects];
+        weakSelf.speedLimit = 50;
+        weakSelf.speedKmh = 46;
+        [weakSelf upsertAlertType:CPSHUDSignRailway badgeValue:0 distanceMeters:300 exitVariant:NO ttl:3.8];
+        [weakSelf upsertAlertType:CPSHUDSignTollStation badgeValue:0 distanceMeters:500 exitVariant:NO ttl:3.8];
+        [weakSelf upsertAlertType:CPSHUDSignNoLeftTurn badgeValue:0 distanceMeters:120 exitVariant:NO ttl:3.8];
+        [weakSelf updateLaneGuidanceSpec:@"S:1,S:1,R:0"];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+
+    // End Demo (11.2s): Return cleanly to standby
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(11.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!weakSelf || weakSelf.demoGeneration != gen) return;
+        [weakSelf.activeAlerts removeAllObjects];
+        weakSelf.activeLanes = nil;
+        weakSelf.lanesExpiresAt = 0;
         weakSelf.speedKmh = -1;
         weakSelf.speedLimit = 0;
-        weakSelf.alertCode = nil;
-        weakSelf.alertTitle = nil;
-        weakSelf.distanceMeters = 0;
         [weakSelf applyVisualStateAnimated:YES];
     });
 }
 
-- (NSString *)defaultTitleForAlertCode:(NSString *)code {
-    if ([code isEqualToString:@"cam_redlight"])   return @"Cam đèn đỏ";
-    if ([code isEqualToString:@"cam_speed"])      return @"Cam tốc độ";
-    if ([code isEqualToString:@"cam_traffic"])    return @"Cam phạt nguội";
-    if ([code isEqualToString:@"residential_in"]) return @"Khu dân cư";
-    if ([code isEqualToString:@"residential_out"])return @"Hết khu dân cư";
-    if ([code isEqualToString:@"no_overtake"])    return @"Cấm vượt";
-    if ([code isEqualToString:@"toll"])           return @"Trạm thu phí";
-    return @"Cảnh báo GT";
-}
+#pragma mark - Visual State & Sizing
 
-- (UIImage *)symbolForAlertCode:(NSString *)code outTint:(UIColor **)tintOut {
-    NSString *sym = @"exclamationmark.triangle.fill";
-    UIColor *tint = [UIColor systemYellowColor];
-
-    if ([code isEqualToString:@"cam_redlight"]) {
-        sym = @"camera.fill";
-        tint = [UIColor colorWithRed:1.0 green:0.28 blue:0.28 alpha:1.0];
-    } else if ([code isEqualToString:@"cam_speed"] || [code isEqualToString:@"cam_traffic"]) {
-        sym = @"video.fill";
-        tint = [UIColor colorWithRed:1.0 green:0.55 blue:0.15 alpha:1.0];
-    } else if ([code isEqualToString:@"residential_in"]) {
-        sym = @"building.2.fill";
-        tint = [UIColor systemYellowColor];
-    } else if ([code isEqualToString:@"residential_out"]) {
-        sym = @"road.lanes";
-        tint = [UIColor colorWithRed:0.22 green:0.86 blue:0.52 alpha:1.0];
-    } else if ([code isEqualToString:@"no_overtake"]) {
-        sym = @"exclamationmark.octagon.fill";
-        tint = [UIColor systemRedColor];
-    } else if ([code isEqualToString:@"toll"]) {
-        sym = @"banknote.fill";
-        tint = [UIColor systemCyanColor];
-    } else if ([code isEqualToString:@"notice"]) {
-        sym = @"antenna.radiowaves.left.and.right";
-        tint = [UIColor systemCyanColor];
-    }
-
-    if (tintOut) *tintOut = tint;
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightBold];
-    return [UIImage systemImageNamed:sym withConfiguration:cfg]
-        ?: [UIImage systemImageNamed:@"exclamationmark.triangle.fill" withConfiguration:cfg];
+- (BOOL)isCompactContainer:(CGRect)containerBounds {
+    return (MIN(containerBounds.size.width, containerBounds.size.height) < 340.0);
 }
 
 - (void)applyVisualStateAnimated:(BOOL)animated {
+    BOOL compactScreen = self.superview ? [self isCompactContainer:self.superview.bounds] : NO;
+    CGFloat signMainD = compactScreen ? 34.0 : 44.0;
+    CGFloat slotSignD = compactScreen ? 24.0 : 31.0;
+
+    self.limitSignView.image = CPSRenderCurrentSpeedLimitSign(self.speedLimit, signMainD);
     self.speedLabel.text = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
-    self.sourceTagLabel.text = self.sourceTag.length ? self.sourceTag : @"HUD";
 
-    if ([self.sourceTag isEqualToString:@"VM"]) {
-        self.sourceTagLabel.backgroundColor = [UIColor colorWithRed:0.15 green:0.84 blue:0.58 alpha:0.95];
-    } else if ([self.sourceTag isEqualToString:@"GF"]) {
-        self.sourceTagLabel.backgroundColor = [UIColor colorWithRed:0.98 green:0.72 blue:0.18 alpha:0.95];
-    } else if ([self.sourceTag isEqualToString:@"WZ"]) {
-        self.sourceTagLabel.backgroundColor = [UIColor colorWithRed:0.28 green:0.78 blue:1.0 alpha:0.95];
-    } else {
-        self.sourceTagLabel.backgroundColor = [UIColor colorWithWhite:0.78 alpha:0.90];
+    BOOL showIdleSource = (self.speedKmh < 0 && !self.compactMode && !self.temporaryNotice.length);
+    self.sourceHintLabel.hidden = !showIdleSource;
+    self.sourceHintLabel.text = self.sourceTag.length ? self.sourceTag : @"HUD";
+
+    NSArray<CPSHUDAlertItem *> *visibleAlerts = [self visibleFilteredAlerts];
+    BOOL showNotice = (self.temporaryNotice.length > 0);
+    BOOL showRightSection = showNotice || (visibleAlerts.count > 0);
+
+    self.dividerView.hidden = !showRightSection;
+    self.noticeLabel.hidden = !showNotice;
+    if (showNotice) {
+        self.noticeLabel.text = self.temporaryNotice;
     }
 
-    BOOL showLimit = (self.speedLimit > 0);
-    self.limitCircle.hidden = !showLimit;
-    if (showLimit) {
-        self.limitLabel.text = [NSString stringWithFormat:@"%ld", (long)self.speedLimit];
-    }
-
-    BOOL showAlert = (!self.compactMode && self.alertTitle.length > 0);
-    self.alertDivider.hidden = !showAlert;
-    self.alertIconView.hidden = !showAlert;
-    self.alertTitleLabel.hidden = !showAlert;
-    self.alertDistLabel.hidden = !(showAlert && self.distanceMeters > 0);
-
-    if (showAlert) {
-        UIColor *tint = nil;
-        self.alertIconView.image = [self symbolForAlertCode:self.alertCode outTint:&tint];
-        self.alertIconView.tintColor = tint;
-        self.alertTitleLabel.text = self.alertTitle;
-        if (self.distanceMeters > 0) {
-            self.alertDistLabel.text = (self.distanceMeters >= 1000)
-                ? [NSString stringWithFormat:@"%.1fkm", self.distanceMeters / 1000.0]
-                : [NSString stringWithFormat:@"%ldm", (long)self.distanceMeters];
+    for (NSUInteger i = 0; i < self.slotViews.count; i++) {
+        CPSHUDAlertSlotView *sv = self.slotViews[i];
+        if (!showNotice && i < visibleAlerts.count) {
+            sv.hidden = NO;
+            [sv configureWithItem:visibleAlerts[i] signSize:slotSignD compactScreen:compactScreen];
+        } else {
+            sv.hidden = YES;
         }
     }
 
-    self.sourceTagLabel.hidden = self.compactMode;
+    BOOL showLanes = (!self.compactMode && self.activeLanes.count > 0);
+    self.lanePillView.hidden = !showLanes;
+    if (showLanes) {
+        self.laneCanvasView.lanes = self.activeLanes;
+    }
 
     // Overspeed detection (> speedLimit + 2 km/h)
     BOOL over = (self.speedLimit > 0 && self.speedKmh > (self.speedLimit + 2));
     self.isOverspeed = over;
-    self.speedLabel.textColor = over ? [UIColor colorWithRed:1.0 green:0.26 blue:0.26 alpha:1.0] : [UIColor whiteColor];
+    self.speedLabel.textColor = over
+        ? [UIColor colorWithRed:1.0 green:0.26 blue:0.24 alpha:1.0]
+        : [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
 
+    UIColor *normalBorder = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72];
     if (over && !self.flashTimer) {
         __weak typeof(self) weakSelf = self;
-        self.flashTimer = [NSTimer scheduledTimerWithTimeInterval:0.45 repeats:YES block:^(__unused NSTimer *t) {
+        self.flashTimer = [NSTimer scheduledTimerWithTimeInterval:0.42 repeats:YES block:^(__unused NSTimer *t) {
             weakSelf.flashPhase = !weakSelf.flashPhase;
-            weakSelf.layer.borderColor = weakSelf.flashPhase
+            weakSelf.mainPillView.layer.borderColor = weakSelf.flashPhase
                 ? [UIColor colorWithRed:1.0 green:0.20 blue:0.20 alpha:0.98].CGColor
-                : [UIColor colorWithRed:1.0 green:0.20 blue:0.20 alpha:0.35].CGColor;
-            weakSelf.layer.borderWidth = weakSelf.flashPhase ? 2.0 : 1.2;
+                : [UIColor colorWithRed:1.0 green:0.24 blue:0.20 alpha:0.38].CGColor;
+            weakSelf.mainPillView.layer.borderWidth = weakSelf.flashPhase ? 2.1 : 1.3;
         }];
     } else if (!over) {
         [self.flashTimer invalidate];
         self.flashTimer = nil;
-        self.layer.borderWidth = 1.1;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+        self.mainPillView.layer.borderWidth = 1.3;
+        self.mainPillView.layer.borderColor = normalBorder.CGColor;
     }
 
     void (^resize)(void) = ^{
@@ -344,13 +730,14 @@
             CGSize sz = [self preferredPillSizeForContainerBounds:self.superview.bounds];
             CGPoint c = self.center;
             self.bounds = CGRectMake(0, 0, sz.width, sz.height);
-            CGFloat halfW = sz.width / 2.0;
-            CGFloat halfH = sz.height / 2.0;
+            CGFloat halfW = sz.width * 0.5;
+            CGFloat halfH = sz.height * 0.5;
             CGFloat sw = self.superview.bounds.size.width;
             CGFloat sh = self.superview.bounds.size.height;
             c.x = MIN(MAX(c.x, halfW + 4.0), MAX(halfW + 4.0, sw - halfW - 4.0));
             c.y = MIN(MAX(c.y, halfH + 4.0), MAX(halfH + 4.0, sh - halfH - 4.0));
             self.center = c;
+            [self setNeedsLayout];
             [self layoutIfNeeded];
         }
     };
@@ -362,85 +749,116 @@
     }
 }
 
-#pragma mark - Sizing & Layout
-
 - (CGSize)preferredPillSizeForContainerBounds:(CGRect)containerBounds {
-    BOOL compactScreen = (MIN(containerBounds.size.width, containerBounds.size.height) < 340.0);
-    CGFloat h = compactScreen ? 34.0 : 40.0;
-    CGFloat w = 12.0; // left + right padding
+    BOOL compactScreen = [self isCompactContainer:containerBounds];
+    CGFloat mainH = compactScreen ? 44.0 : 56.0;
+    CGFloat signD = compactScreen ? 34.0 : 44.0;
+    CGFloat speedW = compactScreen ? 36.0 : 48.0;
+    CGFloat padX = compactScreen ? 7.0 : 10.0;
 
-    // Speed cluster
-    w += compactScreen ? 36.0 : 42.0;
-    if (!self.compactMode) {
-        w += 26.0; // source badge
-    }
-    if (self.speedLimit > 0) {
-        w += (h - 6.0) + 6.0;
-    }
-    if (!self.compactMode && self.alertTitle.length > 0) {
-        CGFloat titleMax = compactScreen ? 96.0 : 128.0;
-        CGSize tsz = [self.alertTitle sizeWithAttributes:@{NSFontAttributeName: self.alertTitleLabel.font}];
-        CGFloat titleW = MIN(ceil(tsz.width) + 2.0, titleMax);
-        w += 8.0 + 18.0 + titleW + (self.distanceMeters > 0 ? 36.0 : 4.0);
+    // Left block: [Current Speed Limit Circle] + [Live Speed]
+    CGFloat mainW = padX + signD + 5.0 + speedW + padX;
+
+    NSArray<CPSHUDAlertItem *> *visibleAlerts = [self visibleFilteredAlerts];
+    BOOL showNotice = (self.temporaryNotice.length > 0);
+    if (showNotice) {
+        CGSize nsz = [self.temporaryNotice sizeWithAttributes:@{NSFontAttributeName: self.noticeLabel.font}];
+        mainW += 8.0 + MIN(ceil(nsz.width) + 6.0, compactScreen ? 115.0 : 155.0);
+    } else if (visibleAlerts.count > 0) {
+        CGFloat slotW = compactScreen ? 38.0 : 46.0;
+        CGFloat slotGap = compactScreen ? 4.0 : 6.0;
+        mainW += 9.0 + visibleAlerts.count * slotW + (visibleAlerts.count - 1) * slotGap;
     }
 
-    CGFloat maxAllowedW = MAX(110.0, containerBounds.size.width - 16.0);
-    return CGSizeMake(MIN(MAX(w, 64.0), maxAllowedW), h);
+    CGFloat laneW = 0.0;
+    CGFloat totalH = mainH;
+    if (!self.compactMode && self.activeLanes.count > 0) {
+        CGFloat laneH = compactScreen ? 27.0 : 34.0;
+        CGFloat laneGap = compactScreen ? 4.0 : 5.0;
+        CGFloat perLane = compactScreen ? 26.0 : 34.0;
+        laneW = 20.0 + self.activeLanes.count * perLane;
+        totalH = mainH + laneGap + laneH;
+    }
+
+    CGFloat maxAllowedW = MAX(120.0, containerBounds.size.width - 14.0);
+    CGFloat finalW = MIN(MAX(mainW, laneW), maxAllowedW);
+    return CGSizeMake(finalW, totalH);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
-    if (w < 10.0 || h < 10.0) return;
+    CGFloat totalW = self.bounds.size.width;
+    CGFloat totalH = self.bounds.size.height;
+    if (totalW < 20.0 || totalH < 20.0) return;
 
-    self.layer.cornerRadius = h / 2.0;
-    self.blurBg.frame = self.bounds;
+    BOOL compactScreen = self.superview ? [self isCompactContainer:self.superview.bounds] : (totalH < 50.0);
+    BOOL showLanes = !self.lanePillView.hidden && self.activeLanes.count > 0;
 
-    BOOL compactScreen = (h < 37.0);
-    CGFloat x = 8.0;
+    CGFloat laneH = showLanes ? (compactScreen ? 27.0 : 34.0) : 0.0;
+    CGFloat laneGap = showLanes ? (compactScreen ? 4.0 : 5.0) : 0.0;
+    CGFloat mainH = showLanes ? MAX(34.0, totalH - laneH - laneGap) : totalH;
 
-    // 1. Speed + unit
-    CGFloat spW = compactScreen ? 34.0 : 40.0;
-    self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:(compactScreen ? 15.0 : 18.0) weight:UIFontWeightHeavy];
-    self.speedLabel.frame = CGRectMake(x, 2.0, spW, h * 0.62);
-    self.unitLabel.frame = CGRectMake(x, h * 0.60, spW, h * 0.34);
-    x += spW + 3.0;
+    // ---- Layout Main Pill ----
+    self.mainPillView.frame = CGRectMake(0, 0, totalW, mainH);
+    self.mainPillView.layer.cornerRadius = mainH * 0.5;
+    self.mainBlurView.frame = self.mainPillView.bounds;
+    self.mainTintOverlay.frame = self.mainPillView.bounds;
 
-    // 2. Source badge (VM / GF / WZ)
-    if (!self.sourceTagLabel.hidden) {
-        CGFloat tagW = 22.0;
-        CGFloat tagH = 14.0;
-        self.sourceTagLabel.frame = CGRectMake(x, (h - tagH) / 2.0, tagW, tagH);
-        x += tagW + 5.0;
+    CGFloat padX = compactScreen ? 6.0 : 8.0;
+    CGFloat x = padX;
+
+    // 1. Current Speed Limit QCVN Circle (Leftmost)
+    CGFloat signD = MIN(mainH - 8.0, compactScreen ? 34.0 : 44.0);
+    self.limitSignView.frame = CGRectMake(x, (mainH - signD) * 0.5, signD, signD);
+    x += signD + 5.0;
+
+    // 2. Live Speed Digits
+    CGFloat speedW = compactScreen ? 36.0 : 48.0;
+    self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:(compactScreen ? 22.0 : 30.0) weight:UIFontWeightHeavy];
+    if (!self.sourceHintLabel.hidden) {
+        self.speedLabel.frame = CGRectMake(x, 2.0, speedW, mainH * 0.64);
+        self.sourceHintLabel.frame = CGRectMake(x, mainH * 0.64, speedW, mainH * 0.28);
+    } else {
+        self.speedLabel.frame = CGRectMake(x, 0, speedW, mainH);
     }
+    x += speedW + 4.0;
 
-    // 3. QCVN Speed Limit Circle
-    if (!self.limitCircle.hidden) {
-        CGFloat d = h - 6.0;
-        self.limitCircle.frame = CGRectMake(x, 3.0, d, d);
-        self.limitCircle.layer.cornerRadius = d / 2.0;
-        self.limitLabel.frame = CGRectInset(self.limitCircle.bounds, 2.0, 2.0);
-        x += d + 6.0;
-    }
-
-    // 4. Alert segment
-    if (!self.alertTitleLabel.hidden) {
-        self.alertDivider.frame = CGRectMake(x, 7.0, 1.0, h - 14.0);
+    // 3. Divider + Alert Slots (or temporary notice)
+    if (!self.dividerView.hidden) {
+        self.dividerView.frame = CGRectMake(x, mainH * 0.18, 1.0, mainH * 0.64);
         x += 6.0;
 
-        CGFloat icSz = compactScreen ? 15.0 : 18.0;
-        self.alertIconView.frame = CGRectMake(x, (h - icSz) / 2.0, icSz, icSz);
-        x += icSz + 4.0;
-
-        CGFloat distW = self.alertDistLabel.hidden ? 0.0 : 34.0;
-        CGFloat availTitle = MAX(0.0, w - x - distW - 8.0);
-        self.alertTitleLabel.frame = CGRectMake(x, 0, availTitle, h);
-        x += availTitle + 2.0;
-
-        if (!self.alertDistLabel.hidden) {
-            self.alertDistLabel.frame = CGRectMake(x, 0, distW, h);
+        if (!self.noticeLabel.hidden) {
+            self.noticeLabel.frame = CGRectMake(x, 0, MAX(10.0, totalW - x - padX), mainH);
+        } else {
+            NSInteger visibleCount = 0;
+            for (CPSHUDAlertSlotView *sv in self.slotViews) {
+                if (!sv.hidden) visibleCount++;
+            }
+            if (visibleCount > 0) {
+                CGFloat slotGap = compactScreen ? 4.0 : 6.0;
+                CGFloat availW = MAX(24.0, totalW - x - padX);
+                CGFloat slotW = MIN(compactScreen ? 38.0 : 46.0,
+                                    (availW - (visibleCount - 1) * slotGap) / (CGFloat)visibleCount);
+                CGFloat slotH = mainH - 6.0;
+                for (CPSHUDAlertSlotView *sv in self.slotViews) {
+                    if (sv.hidden) continue;
+                    sv.frame = CGRectMake(x, 3.0, slotW, slotH);
+                    x += slotW + slotGap;
+                }
+            }
         }
+    }
+
+    // ---- Layout Bottom R411 Lane Guidance Pill ----
+    if (showLanes) {
+        CGFloat perLane = compactScreen ? 26.0 : 34.0;
+        CGFloat lw = MIN(totalW, 20.0 + self.activeLanes.count * perLane);
+        self.lanePillView.frame = CGRectMake((totalW - lw) * 0.5, mainH + laneGap, lw, laneH);
+        self.lanePillView.layer.cornerRadius = laneH * 0.5;
+        self.laneBlurView.frame = self.lanePillView.bounds;
+        self.laneTintOverlay.frame = self.lanePillView.bounds;
+        self.laneCanvasView.frame = self.lanePillView.bounds;
     }
 }
 
@@ -454,8 +872,8 @@
     c.x += d.x;
     c.y += d.y;
 
-    CGFloat halfW = self.bounds.size.width / 2.0;
-    CGFloat halfH = self.bounds.size.height / 2.0;
+    CGFloat halfW = self.bounds.size.width * 0.5;
+    CGFloat halfH = self.bounds.size.height * 0.5;
     CGFloat pw = parent.bounds.size.width;
     CGFloat ph = parent.bounds.size.height;
     c.x = MIN(MAX(c.x, halfW + 4.0), MAX(halfW + 4.0, pw - halfW - 4.0));

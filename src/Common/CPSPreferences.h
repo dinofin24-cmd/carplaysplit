@@ -1,6 +1,7 @@
 #pragma once
 
 #import "CPSCommon.h"
+#import "CPSQCVNSignRenderer.h"
 
 @interface CPSPreferences : NSObject
 
@@ -8,6 +9,9 @@
 - (void)reload;
 - (void)save;
 - (void)updateValue:(id)value forKey:(NSString *)key;
+- (BOOL)isHUDSignEnabled:(CPSHUDSignType)type;
+- (void)setHUDSign:(CPSHUDSignType)type enabled:(BOOL)enabled;
+- (void)setAllHUDSignsEnabled:(BOOL)enabled;
 
 // Core Split & Layout (Optimized defaults for iPhone 11 / 11 Pro Max)
 @property (nonatomic, assign) BOOL enabled;                          // YES
@@ -42,6 +46,7 @@
 @property (nonatomic, assign) CGFloat hudPosX;                         // 0.0 .. 1.0 (default 0.50)
 @property (nonatomic, assign) CGFloat hudPosY;                         // 0.0 .. 1.0 (default 0.08)
 @property (nonatomic, assign) BOOL hudDebugLogEnabled;                 // NO (diagnostic log for Vietmap/GOFA/Waze)
+@property (nonatomic, assign) uint32_t hudEnabledSignMask;             // 0xFFFF (all 16 QCVN signs ON by default)
 
 // Optional (Default OFF to save RAM/battery on 4GB A13)
 @property (nonatomic, assign) BOOL youtubeIPad2ColEnabled;             // NO (default OFF)

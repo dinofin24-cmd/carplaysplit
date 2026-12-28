@@ -10,7 +10,9 @@ CarPlaySplitPrefs_FILES = \
 	CPSRootListController.mm \
 	CPSLogProbeViewerController.mm \
 	CPSDockAppPickerController.mm \
+	CPSHUDSignsController.mm \
 	../src/Common/CPSPreferences.mm \
+	../src/Common/CPSQCVNSignRenderer.mm \
 	../src/Common/CPSLogger.mm \
 	../src/Common/CPSRuntimeInspector.mm
 CarPlaySplitPrefs_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore

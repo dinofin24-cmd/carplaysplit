@@ -786,18 +786,28 @@ static float (*CPSGetBacklightFn(void))(void) {
                                     speedLimit:(NSInteger)speedLimit
                                      alertCode:(NSString *)alertCode
                                 distanceMeters:(NSInteger)distanceMeters
+                                    badgeValue:(NSInteger)badgeValue
                                     alertTitle:(NSString *)alertTitle {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     if (!prefs.hudEnabled || !self.rootWindow) return;
     if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
 
     NSString *tag = CPSShortHUDSourceTag(bundleID);
+    self.rootWindow.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
     [self.rootWindow.trafficHUDView updateSpeedKmh:speedKmh
                                         speedLimit:speedLimit
                                          alertCode:alertCode
                                         alertTitle:alertTitle
                                     distanceMeters:distanceMeters
+                                        badgeValue:badgeValue
                                          sourceTag:tag];
+}
+
+- (void)ipcBridgeDidReceiveHUDLaneSpec:(NSString *)laneSpec fromBundleID:(NSString *)bundleID {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.hudEnabled || !self.rootWindow) return;
+    if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
+    [self.rootWindow.trafficHUDView updateLaneGuidanceSpec:laneSpec];
 }
 
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID {

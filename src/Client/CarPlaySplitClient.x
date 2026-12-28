@@ -61,12 +61,12 @@ static BOOL CPSIsHUDCollectorActiveNow(void) {
     return (gTweakEnabled && gHUDEnabled && gIsHUDCandidate && CPSMatchesHUDSource(gMyBundleID, gHUDSource));
 }
 
-static void CPSEmitHUDPacket(NSInteger speedKmh, NSInteger speedLimit, NSString *alertCode, NSInteger distM, NSString *alertTitle) {
+static void CPSEmitHUDPacket(NSInteger speedKmh, NSInteger speedLimit, NSString *alertCode, NSInteger distM, NSString *alertTitle, NSInteger badgeValue) {
     if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length) return;
     NSString *cleanCode = [alertCode ?: @"" stringByReplacingOccurrencesOfString:@"|" withString:@"_"];
     NSString *cleanTitle = [alertTitle ?: @"" stringByReplacingOccurrencesOfString:@"|" withString:@" "];
-    NSString *pkt = [NSString stringWithFormat:@"HUD_DATA|%@|%ld|%ld|%@|%ld|%@",
-                     gMyBundleID, (long)speedKmh, (long)speedLimit, cleanCode, (long)distM, cleanTitle];
+    NSString *pkt = [NSString stringWithFormat:@"HUD_DATA|%@|%ld|%ld|%@|%ld|%@|%ld",
+                     gMyBundleID, (long)speedKmh, (long)speedLimit, cleanCode, (long)distM, cleanTitle, (long)badgeValue];
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, pkt);
 }
 
@@ -123,49 +123,96 @@ static void CPSParseAndEmitTrafficText(NSString *rawText, NSString *channel) {
 
     NSString *alertCode = nil;
     NSString *alertTitle = nil;
+    NSInteger badgeValue = 0;
 
+    // 16 QCVN traffic warning sign categories
     if ([low containsString:@"đèn đỏ"] || [low containsString:@"den do"] || [low containsString:@"den_do"] ||
-        [low containsString:@"redlight"] || [low containsString:@"red_light"] || [low containsString:@"vuot_den"]) {
-        alertCode = @"cam_redlight";
-        alertTitle = @"Cam đèn đỏ";
-    } else if ([low containsString:@"camera tốc độ"] || [low containsString:@"cam tốc độ"] ||
-               [low containsString:@"bắn tốc độ"] || [low containsString:@"ban_toc_do"] ||
-               [low containsString:@"speedcam"] || [low containsString:@"speed_cam"] || [low containsString:@"radar"]) {
-        alertCode = @"cam_speed";
-        alertTitle = @"Cam tốc độ";
-    } else if ([low containsString:@"phạt nguội"] || [low containsString:@"phat nguoi"] ||
-               [low containsString:@"phat_nguoi"] || [low containsString:@"camera"] ||
+        [low containsString:@"redlight"] || [low containsString:@"red_light"] || [low containsString:@"vuot_den"] ||
+        [low containsString:@"làn khẩn cấp"] || [low containsString:@"lan khan cap"] || [low containsString:@"emergency_lane"]) {
+        alertCode = @"emergency_camera";
+        alertTitle = @"Cam đèn đỏ / Làn khẩn cấp";
+    } else if ([low containsString:@"camera"] || [low containsString:@"bắn tốc độ"] || [low containsString:@"ban_toc_do"] ||
+               [low containsString:@"phạt nguội"] || [low containsString:@"phat nguoi"] || [low containsString:@"phat_nguoi"] ||
+               [low containsString:@"speedcam"] || [low containsString:@"speed_cam"] || [low containsString:@"radar"] ||
+               [low containsString:@"kiểm soát tốc độ"] || [low containsString:@"kiem soat toc do"] ||
                [low containsString:@"cam_gt"] || [low containsString:@"traffic_cam"]) {
-        alertCode = @"cam_traffic";
-        alertTitle = @"Cam phạt nguội";
+        alertCode = @"cam_speed";
+        alertTitle = @"Camera tốc độ";
     } else if ([low containsString:@"hết khu dân cư"] || [low containsString:@"het khu dan cu"] ||
                [low containsString:@"ra khỏi khu dân cư"] || [low containsString:@"end_residential"] ||
                [low containsString:@"out_residential"]) {
-        alertCode = @"residential_out";
+        alertCode = @"urban_area_out";
         alertTitle = @"Hết khu dân cư";
     } else if ([low containsString:@"khu dân cư"] || [low containsString:@"khu dan cu"] ||
                [low containsString:@"đông dân cư"] || [low containsString:@"residential"]) {
-        alertCode = @"residential_in";
+        alertCode = @"urban_area";
         alertTitle = @"Khu dân cư";
     } else if ([low containsString:@"cấm vượt"] || [low containsString:@"cam vuot"] || [low containsString:@"no_overtak"]) {
-        alertCode = @"no_overtake";
+        alertCode = @"no_overtaking";
         alertTitle = @"Cấm vượt";
-    } else if ([low containsString:@"trạm thu phí"] || [low containsString:@"tram thu phi"] || [low containsString:@"toll"]) {
-        alertCode = @"toll";
+    } else if ([low containsString:@"cấm dừng đỗ"] || [low containsString:@"cam dung do"] ||
+               [low containsString:@"cấm dừng và đỗ"] || [low containsString:@"cấm dừng xe"] || [low containsString:@"no_stop"]) {
+        alertCode = @"no_stop_park";
+        alertTitle = @"Cấm dừng đỗ";
+    } else if ([low containsString:@"cấm đỗ"] || [low containsString:@"cam do"] || [low containsString:@"no_park"]) {
+        alertCode = @"no_parking";
+        alertTitle = @"Cấm đỗ";
+    } else if ([low containsString:@"cấm rẽ trái"] || [low containsString:@"cam re trai"] || [low containsString:@"no_left"]) {
+        alertCode = @"no_left_turn";
+        alertTitle = @"Cấm rẽ trái";
+    } else if ([low containsString:@"cấm rẽ phải"] || [low containsString:@"cam re phai"] || [low containsString:@"no_right"]) {
+        alertCode = @"no_right_turn";
+        alertTitle = @"Cấm rẽ phải";
+    } else if ([low containsString:@"cấm quay đầu"] || [low containsString:@"cam quay dau"] ||
+               [low containsString:@"no_uturn"] || [low containsString:@"no_u_turn"]) {
+        alertCode = @"no_uturn";
+        alertTitle = @"Cấm quay đầu";
+    } else if ([low containsString:@"cấm đi thẳng"] || [low containsString:@"cam di thang"] || [low containsString:@"no_straight"]) {
+        alertCode = @"no_straight";
+        alertTitle = @"Cấm đi thẳng";
+    } else if ([low containsString:@"đường sắt"] || [low containsString:@"duong sat"] ||
+               [low containsString:@"tàu hỏa"] || [low containsString:@"railway"] || [low containsString:@"railroad"]) {
+        alertCode = @"railway";
+        alertTitle = @"Đường sắt";
+    } else if ([low containsString:@"đường hầm"] || [low containsString:@"duong ham"] ||
+               [low containsString:@"hầm chui"] || [low containsString:@"qua hầm"] ||
+               [low containsString:@"vào hầm"] || [low containsString:@"tunnel"]) {
+        alertCode = @"tunnel";
+        alertTitle = @"Hầm";
+    } else if ([low containsString:@"trạm thu phí"] || [low containsString:@"tram thu phi"] ||
+               [low containsString:@"thu phí"] || [low containsString:@"toll"]) {
+        alertCode = @"toll_station";
         alertTitle = @"Trạm thu phí";
+    } else if ([low containsString:@"trạm xăng"] || [low containsString:@"cây xăng"] ||
+               [low containsString:@"trạm dừng nghỉ"] || [low containsString:@"trạm sạc"] ||
+               [low containsString:@"tiện ích"] || [low containsString:@"rest_area"] || [low containsString:@"gas_station"]) {
+        alertCode = @"roadside_poi";
+        alertTitle = @"Tiện ích ven đường";
+    } else if (parsedLimit > 0 && ([low containsString:@"phía trước"] || [low containsString:@"phia truoc"] ||
+                                   [low containsString:@"sắp đến"] || [low containsString:@"sap den"] ||
+                                   [low containsString:@"tiếp theo"] || [low containsString:@"tiep theo"] ||
+                                   [low containsString:@"chuẩn bị"] || [low containsString:@"ahead"] ||
+                                   [low containsString:@"next_speed"] || parsedDist >= 50)) {
+        alertCode = @"next_speed";
+        alertTitle = [NSString stringWithFormat:@"%ld", (long)parsedLimit];
+        badgeValue = parsedLimit;
+    } else if ([low containsString:@"nguy hiểm"] || [low containsString:@"chú ý"] || [low containsString:@"hazard"]) {
+        alertCode = @"unclassified";
+        alertTitle = @"Cảnh báo";
     }
 
-    if (parsedLimit > 0) {
+    // Update current speed limit only when this isn't strictly an upcoming "next_speed" alert
+    if (parsedLimit > 0 && ![alertCode isEqualToString:@"next_speed"]) {
         gHUDLastLimit = parsedLimit;
     }
 
     if (parsedLimit > 0 || alertCode.length) {
-        NSString *sig = [NSString stringWithFormat:@"%ld|%@|%ld", (long)parsedLimit, alertCode ?: @"", (long)parsedDist];
+        NSString *sig = [NSString stringWithFormat:@"%ld|%@|%ld|%ld", (long)parsedLimit, alertCode ?: @"", (long)parsedDist, (long)badgeValue];
         NSTimeInterval now = CACurrentMediaTime();
         if (![sig isEqualToString:gHUDLastAlertSig] || (now - gHUDLastAlertEmitTS) >= 2.0) {
             gHUDLastAlertSig = sig;
             gHUDLastAlertEmitTS = now;
-            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, alertCode ?: @"", parsedDist, alertTitle ?: @"");
+            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, alertCode ?: @"", parsedDist, alertTitle ?: @"", badgeValue);
         }
     }
 }
@@ -188,8 +235,9 @@ static void CPSScanVisibleTrafficLabels(UIView *v, NSInteger depth, NSMutableArr
             NSString *low = t.lowercaseString;
             if ([low containsString:@"camera"] || [low containsString:@"phạt nguội"] ||
                 [low containsString:@"đèn đỏ"] || [low containsString:@"dân cư"] ||
-                [low containsString:@"cấm vượt"] || [low containsString:@"thu phí"] ||
-                [low containsString:@"tốc độ"]) {
+                [low containsString:@"cấm "] || [low containsString:@"thu phí"] ||
+                [low containsString:@"đường sắt"] || [low containsString:@"hầm"] ||
+                [low containsString:@"khẩn cấp"] || [low containsString:@"tốc độ"]) {
                 [texts addObject:t];
             }
         }
@@ -220,7 +268,7 @@ static void CPSPollHUDTelemetryTick(void) {
         if (kmh != gHUDLastSpeed || (now - gHUDLastSpeedEmitTS) >= 4.0) {
             gHUDLastSpeed = kmh;
             gHUDLastSpeedEmitTS = now;
-            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"");
+            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
         }
     }
 
@@ -242,7 +290,7 @@ static void CPSPollHUDTelemetryTick(void) {
         }
         if (foundLimit > 0 && foundLimit != gHUDLastLimit) {
             gHUDLastLimit = foundLimit;
-            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"");
+            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
         }
         if (texts.count > 0) {
             CPSParseAndEmitTrafficText([texts componentsJoinedByString:@" "], @"UI");

@@ -57,6 +57,7 @@
     _hudPosX = 0.50;
     _hudPosY = 0.08;
     _hudDebugLogEnabled = NO;
+    _hudEnabledSignMask = kCPSHUDSignMaskAll;
 
     // Optional features OFF by default for 4GB RAM efficiency
     _youtubeIPad2ColEnabled = NO;
@@ -124,6 +125,11 @@
     if (d[@"hudPosX"] != nil) _hudPosX = MIN(MAX([d[@"hudPosX"] doubleValue], 0.05), 0.95);
     if (d[@"hudPosY"] != nil) _hudPosY = MIN(MAX([d[@"hudPosY"] doubleValue], 0.04), 0.94);
     if (d[@"hudDebugLogEnabled"] != nil) _hudDebugLogEnabled = [d[@"hudDebugLogEnabled"] boolValue];
+    if (d[@"hudEnabledSignMask"] != nil) {
+        _hudEnabledSignMask = ([d[@"hudEnabledSignMask"] unsignedIntValue] & kCPSHUDSignMaskAll);
+    } else {
+        _hudEnabledSignMask = kCPSHUDSignMaskAll;
+    }
 
     if (d[@"youtubeIPad2ColEnabled"] != nil) _youtubeIPad2ColEnabled = [d[@"youtubeIPad2ColEnabled"] boolValue];
 
@@ -157,6 +163,7 @@
         @"hudPosX": @(self.hudPosX),
         @"hudPosY": @(self.hudPosY),
         @"hudDebugLogEnabled": @(self.hudDebugLogEnabled),
+        @"hudEnabledSignMask": @(self.hudEnabledSignMask & kCPSHUDSignMaskAll),
         @"youtubeIPad2ColEnabled": @(self.youtubeIPad2ColEnabled),
         @"speedBubbleEnabled": @(self.hudEnabled),
         @"debugOnMainScreen": @(self.debugOnMainScreen),
@@ -187,6 +194,24 @@
     [d writeToFile:kCPSPreferencesPath atomically:YES];
     [self reload];
     notify_post(kCPSDarwinPrefsChanged);
+}
+
+- (BOOL)isHUDSignEnabled:(CPSHUDSignType)type {
+    return (self.hudEnabledSignMask & CPSHUDSignBit(type)) != 0;
+}
+
+- (void)setHUDSign:(CPSHUDSignType)type enabled:(BOOL)enabled {
+    uint32_t bit = CPSHUDSignBit(type);
+    uint32_t next = enabled ? (self.hudEnabledSignMask | bit) : (self.hudEnabledSignMask & ~bit);
+    next &= kCPSHUDSignMaskAll;
+    self.hudEnabledSignMask = next;
+    [self updateValue:@(next) forKey:@"hudEnabledSignMask"];
+}
+
+- (void)setAllHUDSignsEnabled:(BOOL)enabled {
+    uint32_t next = enabled ? kCPSHUDSignMaskAll : 0u;
+    self.hudEnabledSignMask = next;
+    [self updateValue:@(next) forKey:@"hudEnabledSignMask"];
 }
 
 @end

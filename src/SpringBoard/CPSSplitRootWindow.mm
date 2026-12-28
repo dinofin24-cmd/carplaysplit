@@ -470,6 +470,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.trafficHUDView.hidden = !showHUD;
         if (showHUD) {
             self.trafficHUDView.configuredSource = prefs.hudSource;
+            self.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
             CGSize hsz = [self.trafficHUDView preferredPillSizeForContainerBounds:full];
             CGFloat cx = full.origin.x + full.size.width * prefs.hudPosX;
             CGFloat cy = full.origin.y + full.size.height * prefs.hudPosY;

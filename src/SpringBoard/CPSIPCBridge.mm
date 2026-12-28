@@ -222,17 +222,28 @@ static CGRect CPSParseRectString(NSString *s) {
         NSInteger speedLimit = [parts[3] integerValue];
         NSString *alertCode = parts[4];
         NSInteger distM = [parts[5] integerValue];
-        NSString *alertTitle = (parts.count >= 7)
-            ? [[parts subarrayWithRange:NSMakeRange(6, parts.count - 6)] componentsJoinedByString:@"|"]
-            : @"";
+        NSString *alertTitle = (parts.count >= 7) ? parts[6] : @"";
+        NSInteger badgeValue = (parts.count >= 8) ? [parts[7] integerValue] : 0;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDDataFromBundleID:speedKmh:speedLimit:alertCode:distanceMeters:alertTitle:)]) {
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDDataFromBundleID:speedKmh:speedLimit:alertCode:distanceMeters:badgeValue:alertTitle:)]) {
                 [self.delegate ipcBridgeDidReceiveHUDDataFromBundleID:bid
                                                              speedKmh:speedKmh
                                                            speedLimit:speedLimit
                                                             alertCode:alertCode
                                                        distanceMeters:distM
+                                                           badgeValue:badgeValue
                                                            alertTitle:alertTitle];
+            }
+        });
+        return;
+    }
+
+    if ([cmd isEqualToString:@"HUD_LANE"] && parts.count >= 3) {
+        NSString *bid = parts[1];
+        NSString *spec = parts[2];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDLaneSpec:fromBundleID:)]) {
+                [self.delegate ipcBridgeDidReceiveHUDLaneSpec:spec fromBundleID:bid];
             }
         });
         return;
