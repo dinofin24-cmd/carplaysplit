@@ -20,6 +20,7 @@
 @property (nonatomic, assign) BOOL splitCollapsedToHome;
 @property (nonatomic, assign) CPSLayoutMode savedModeBeforeHome;
 @property (nonatomic, assign) BOOL debugSimulatorActive; // Runtime-only: ONLY toggled ON by the explicit Simulator button
+@property (nonatomic, assign) BOOL lastYTiPadDarwinState;
 @end
 
 @implementation CPSSplitManager
@@ -211,15 +212,84 @@ static float (*CPSGetBacklightFn(void))(void) {
     }
 }
 
+- (void)syncYouTubeIPadDarwinStateWithActiveSession:(BOOL)sessionActive {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    BOOL desired = (prefs.enabled && prefs.youtubeIPad2ColEnabled && sessionActive);
+
+    static int sYTTok = -1;
+    if (sYTTok == -1) notify_register_check(kCPSDarwinYTiPadState, &sYTTok);
+    if (sYTTok != -1) {
+        notify_set_state(sYTTok, desired ? 1 : 0);
+        notify_post(kCPSDarwinYTiPadState);
+    }
+
+    if (desired == self.lastYTiPadDarwinState) return;
+    self.lastYTiPadDarwinState = desired;
+
+    NSString *ytBid = @"com.google.ios.youtube";
+    id pm = CPSSafeInvoke(NSClassFromString(@"FBProcessManager"), @"sharedInstance");
+    NSArray *procs = CPSSafeInvoke1(pm, @"processesForBundleIdentifier:", ytBid);
+    NSMutableArray<NSNumber *> *pidsToKill = [NSMutableArray array];
+    if ([procs respondsToSelector:@selector(count)]) {
+        for (id p in procs) {
+            BOOL running = CPSSafeInvokeBool(p, @"isRunning", NO);
+            int pid = (int)CPSSafeInvokeInt(p, @"pid", 0);
+            if (running && pid > 1) {
+                [pidsToKill addObject:@(pid)];
+            }
+        }
+    }
+    if (pidsToKill.count == 0) return;
+
+    // Never kill YouTube while exiting CarPlay if user is actively watching it on the unlocked iPhone screen
+    if (!desired) {
+        id front = CPSSafeInvoke([UIApplication sharedApplication], @"_accessibilityFrontMostApplication");
+        NSString *frontBid = CPSSafeInvoke(front, @"bundleIdentifier");
+        id lsMgr = CPSSafeInvoke(NSClassFromString(@"SBLockScreenManager"), @"sharedInstance");
+        BOOL phoneUnlocked = !CPSSafeInvokeBool(lsMgr, @"isUILocked", NO);
+        if (phoneUnlocked && [frontBid isEqualToString:ytBid]) {
+            return;
+        }
+    }
+
+    BOOL rehostLeft = (self.rootWindow && [self.rootWindow.leftPane.bundleIdentifier isEqualToString:ytBid]);
+    BOOL rehostRight = (self.rootWindow && [self.rootWindow.rightPane.bundleIdentifier isEqualToString:ytBid]);
+    if (rehostLeft) [self.rootWindow.leftPane teardown];
+    if (rehostRight) [self.rootWindow.rightPane teardown];
+
+    for (NSNumber *pn in pidsToKill) {
+        kill((pid_t)pn.intValue, SIGTERM);
+    }
+    CPSLog(@"YT_IPAD", @"Restarted YouTube to apply iPad mode=%d (killed=%lu, rehostL=%d, rehostR=%d)",
+           desired ? 1 : 0, (unsigned long)pidsToKill.count, rehostLeft ? 1 : 0, rehostRight ? 1 : 0);
+
+    if (rehostLeft || rehostRight) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!weakSelf.rootWindow) return;
+            if (rehostLeft) {
+                [weakSelf.rootWindow.leftPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+            }
+            if (rehostRight) {
+                [weakSelf.rootWindow.rightPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+            }
+            [weakSelf rebuildHostedSetAndSync];
+        });
+    }
+}
+
 - (void)handleCarPlayConnectionChanged {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     if (!prefs.enabled) {
+        [self syncYouTubeIPadDarwinStateWithActiveSession:NO];
         [self destroyWindowAndCleanup];
         return;
     }
 
     BOOL connected = [CPSDisplayHelper isCarPlayConnected];
-    [self publishCarPlayActiveDarwinFlag:(connected || self.debugSimulatorActive)];
+    BOOL sessionActive = (connected || self.debugSimulatorActive);
+    [self publishCarPlayActiveDarwinFlag:sessionActive];
+    [self syncYouTubeIPadDarwinStateWithActiveSession:sessionActive];
 
     if (connected) {
         self.debugSimulatorActive = NO;
@@ -279,6 +349,7 @@ static float (*CPSGetBacklightFn(void))(void) {
         [self.hostedBundleIDs removeAllObjects];
     }
     [[CPSIPCBridge sharedInstance] sendHybridStateToCarPlayApp:NO splitRatio:0.50];
+    [self syncYouTubeIPadDarwinStateWithActiveSession:NO];
     [self syncAllClientStates];
 
     // Zero Idle Drain: stop background navigation maps that were opened during CarPlay session
@@ -393,18 +464,10 @@ static float (*CPSGetBacklightFn(void))(void) {
         [[CPSIPCBridge sharedInstance] sendCommand:(shouldFreeze ? @"MAP_FREEZE|1" : @"MAP_FREEZE|0") toBundleID:navBid];
     }
 
-    // Sync YouTube iPad 2-Column flag (only when enabled in Settings AND in 1-screen non-fullscreen mode)
-    BOOL ytIPadNow = (prefs.youtubeIPad2ColEnabled &&
-                      self.rootWindow &&
-                      self.rootWindow.layoutMode == CPSLayoutModeSingle &&
-                      !self.rootWindow.cinemaFullscreenActive &&
-                      [self.rootWindow.leftPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
-    static int sYTTok = -1;
-    if (sYTTok == -1) notify_register_check(kCPSDarwinYTiPadState, &sYTTok);
-    if (sYTTok != -1) {
-        notify_set_state(sYTTok, ytIPadNow ? 1 : 0);
-        notify_post(kCPSDarwinYTiPadState);
-    }
+    // Sync YouTube iPad mode across all CarPlay/Simulator modes whenever enabled in Settings
+    BOOL sessionActive = (self.rootWindow != nil);
+    [self syncYouTubeIPadDarwinStateWithActiveSession:sessionActive];
+    BOOL ytIPadNow = (prefs.enabled && prefs.youtubeIPad2ColEnabled && sessionActive);
     [[CPSIPCBridge sharedInstance] sendCommand:(ytIPadNow ? @"YT_IPAD|1" : @"YT_IPAD|0") toBundleID:@"com.google.ios.youtube"];
 }
 

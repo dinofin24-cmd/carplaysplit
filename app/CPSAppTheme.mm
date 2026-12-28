@@ -386,7 +386,13 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
     self.valuePill.layer.borderColor = [accent colorWithAlphaComponent:0.55].CGColor;
 }
 
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
+}
+
 - (void)configureWithRow:(CPSSettingRow *)row {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     self.captionLabel.text = row.title ?: @"";
     self.accentColor = row.accentColor ?: CPSOLEDEmerald();
     self.minVal = row.sliderMin;

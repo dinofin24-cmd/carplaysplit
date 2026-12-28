@@ -570,7 +570,7 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         presView.clipsToBounds = YES;
         presView.userInteractionEnabled = YES;
         presView.transform = CGAffineTransformIdentity;
-        presView.autoresizingMask = UIViewAutoresizingNone;
+        presView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [wrapper addSubview:presView];
 
         [strongSelf updateLayoutForTargetFrame:strongSelf.containerView.bounds
@@ -606,7 +606,9 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
     CGFloat W = targetFrame.size.width;
     CGFloat H = targetFrame.size.height;
     CGFloat aspect = W / MAX(H, 1.0);
-    CGFloat userScale = MIN(MAX([prefs effectiveContentScaleForBundleID:self.bundleIdentifier] * self.zoomScale, 0.50), 1.50);
+    BOOL hasCustom = [prefs hasCustomContentScaleForBundleID:self.bundleIdentifier];
+    CGFloat prefScale = [prefs effectiveContentScaleForBundleID:self.bundleIdentifier];
+    CGFloat userScale = MIN(MAX(prefScale * self.zoomScale, 0.50), 1.50);
     CGFloat t = (userScale - 0.50) / 1.00; // 0.0 (50%) .. 0.5 (100%) .. 1.0 (150%)
 
     CGSize logicalSize = CGSizeZero;
@@ -615,8 +617,8 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
 
     if (self.cinemaFullscreen && W >= H) {
         // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 420000.0 : 680000.0;
-        CGFloat lh = round(480.0 - t * 200.0); // 480 (50%) -> 380 (100%) -> 280 (150%)
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 480000.0 : 780000.0;
+        CGFloat lh = round(500.0 - t * 240.0); // 500 (50%) -> 380 (100%) -> 260 (150%)
         CGFloat lw = round(lh * aspect);
         if (lw * lh > maxArea) {
             CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
@@ -629,35 +631,44 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] && W > H) {
-        // YouTube iPad 2-Column mode: ALWAYS matches exact car aspect ratio (zero left/right black bars even on 2.5:1 ultrawide!)
-        // Triggers 2-column layout (lw >= 840pt) while honoring per-app 50%-150% scale & @3x 4GB RAM ceiling
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 540000.0 : 800000.0;
-        CGFloat lwMin = 840.0;
-        CGFloat lwMax = MIN(1240.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
-        if (lwMax < lwMin + 40.0) lwMax = lwMin + 40.0;
+        // Full edge-to-edge YouTube iPad 2-Column mode (zero left/right black bars even on 2.5:1 ultrawide!)
+        // Client UIDevice + UIWindow.traitOverrides ensures (Pad, Regular, Regular) regardless of logical height.
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 600000.0 : 960000.0;
+        CGFloat lwMin = 660.0;
+        CGFloat lwMax = MIN(1320.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
+        if (lwMax < lwMin + 120.0) lwMax = lwMin + 120.0;
 
         CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
-        CGFloat lh = MAX(310.0, round(lw / MAX(aspect, 0.5)));
+        CGFloat lh = MAX(260.0, round(lw / MAX(aspect, 0.5)));
         effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (scalingMode == CPSScalingModeNativeResize) {
-        // Zero-deadzone Per-App UI Phone Scaling (50% .. 150%) + strict 4GB RAM @3x Metal surface-area ceiling
-        // Geometric interpolation guarantees every 5% step visibly changes UI scale without breaking layout or blowing VRAM
+        // True direct-ratio UI Phone Scaling (50% .. 150%) with exact pane aspect ratio & 4GB RAM @3x VRAM ceiling:
+        // 50% -> ~0.50-0.60x (small/dense), 100% -> 1.00x (native density), 150% -> ~1.35-1.50x (big driving UI)
         CGFloat maxArea = prefs.gpu3xThermalCapEnabled
-            ? (self.dualSplitPane ? 290000.0 : 420000.0)
-            : (self.dualSplitPane ? 480000.0 : 680000.0);
-        CGFloat maxW = self.dualSplitPane ? 760.0 : 1080.0;
-        CGFloat maxH = prefs.gpu3xThermalCapEnabled
-            ? (self.dualSplitPane ? 620.0 : 680.0)
-            : 840.0;
+            ? (self.dualSplitPane ? 420000.0 : 580000.0)
+            : (self.dualSplitPane ? 680000.0 : 960000.0);
 
-        CGFloat lwMax = MIN(maxW, MIN(maxH * aspect, sqrt(maxArea * MAX(aspect, 0.25))));
-        CGFloat lwMin = MAX(290.0, 220.0 * aspect);
-        if (lwMax < lwMin) lwMax = lwMin;
+        CGFloat lw = round(W / userScale);
+        CGFloat lh = round(H / userScale);
 
-        CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
-        CGFloat lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
+        CGFloat minW = 260.0;
+        CGFloat minH = 200.0;
+        if (lw < minW) {
+            lw = minW;
+            lh = round(lw / MAX(aspect, 0.25));
+        }
+        if (lh < minH) {
+            lh = minH;
+            lw = round(lh * MAX(aspect, 0.25));
+        }
+
+        if (lw * lh > maxArea) {
+            CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
+            lw = MAX(minW, round(lw * shrink));
+            lh = MAX(minH, round(lw / MAX(aspect, 0.25)));
+        }
 
         effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
         logicalSize = CGSizeMake(lw, lh);
@@ -688,12 +699,16 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         self.hostedView.frame = self.lastLogicalFrame;
     }
 
-    if (!CGRectIsEmpty(prevLogical) &&
-        (fabs(prevLogical.size.width - logicalSize.width) >= 4.0 ||
-         fabs(prevLogical.size.height - logicalSize.height) >= 4.0)) {
-        CPSLog(@"SCALE", @"Resized %@ (user=%.0f%%, dual=%d, ytIPad=%d) -> logical=%@ scale=%.2f",
-               self.bundleIdentifier, userScale * 100.0, self.dualSplitPane ? 1 : 0,
-               self.youtubeIPad2ColMode ? 1 : 0, NSStringFromCGRect(self.lastLogicalFrame), effScale);
+    BOOL isInitial = CGRectIsEmpty(prevLogical);
+    BOOL changed = (fabs(prevLogical.size.width - logicalSize.width) >= 4.0 ||
+                    fabs(prevLogical.size.height - logicalSize.height) >= 4.0);
+    if (isInitial || changed) {
+        id curS = CPSSafeInvoke(self.scene, @"settings");
+        CGRect actF = CPSSafeInvokeRect(curS, @"frame", CGRectZero);
+        CPSLog(@"SCALE", @"%@ (pref=%.0f%% custom=%d dual=%d ytIPad=%d) pane=%.0fx%.0f -> req=%.0fx%.0f actual=%.0fx%.0f scale=%.2f",
+               self.bundleIdentifier, prefScale * 100.0, hasCustom ? 1 : 0,
+               self.dualSplitPane ? 1 : 0, self.youtubeIPad2ColMode ? 1 : 0,
+               W, H, logicalSize.width, logicalSize.height, actF.size.width, actF.size.height, effScale);
     }
 }
 

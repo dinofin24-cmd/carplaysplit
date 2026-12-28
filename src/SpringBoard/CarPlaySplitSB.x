@@ -163,6 +163,69 @@ static NSString *CPSBundleIDFromScene(id scene) {
     %orig;
 }
 
+- (void)updateSettings:(id)updater {
+    if ([CPSPreferences sharedInstance].enabled && updater &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
+        Class blkCls = NSClassFromString(@"NSBlock");
+        if (blkCls && [updater isKindOfClass:blkCls]) {
+            void (^origBlock)(id) = updater;
+            __weak id weakSelf = self;
+            void (^wrapped)(id) = ^(id mutSettings) {
+                if (origBlock) origBlock(mutSettings);
+                @try {
+                    id strongSelf = weakSelf;
+                    if (strongSelf && mutSettings) {
+                        [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:strongSelf mutableSettings:mutSettings];
+                    }
+                } @catch (__unused NSException *e) {}
+            };
+            %orig(wrapped);
+            return;
+        }
+    }
+    %orig;
+}
+
+- (void)updateSettingsWithBlock:(id)updater {
+    if ([CPSPreferences sharedInstance].enabled && updater &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
+        void (^origBlock)(id) = updater;
+        __weak id weakSelf = self;
+        void (^wrapped)(id) = ^(id mutSettings) {
+            if (origBlock) origBlock(mutSettings);
+            @try {
+                id strongSelf = weakSelf;
+                if (strongSelf && mutSettings) {
+                    [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:strongSelf mutableSettings:mutSettings];
+                }
+            } @catch (__unused NSException *e) {}
+        };
+        %orig(wrapped);
+        return;
+    }
+    %orig;
+}
+
+- (void)updateUISettingsWithBlock:(id)updater {
+    if ([CPSPreferences sharedInstance].enabled && updater &&
+        [[CPSSplitManager sharedInstance] isSceneActivelyHosted:self]) {
+        void (^origBlock)(id) = updater;
+        __weak id weakSelf = self;
+        void (^wrapped)(id) = ^(id mutSettings) {
+            if (origBlock) origBlock(mutSettings);
+            @try {
+                id strongSelf = weakSelf;
+                if (strongSelf && mutSettings) {
+                    [[CPSSplitManager sharedInstance] applyProtectedOverrideIfNeededForScene:strongSelf mutableSettings:mutSettings];
+                }
+            } @catch (__unused NSException *e) {}
+        };
+        %orig(wrapped);
+        return;
+    }
+    %orig;
+}
+
 %end
 
 // Clean dark OLED-friendly placeholder on iPhone main screen with 1-tap "Đưa về iPhone" button

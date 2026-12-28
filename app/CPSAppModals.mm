@@ -391,12 +391,18 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
     }
 }
 
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
+}
+
 - (void)configureWithEntry:(CPSAppCatalogEntry *)entry
             effectiveScale:(CGFloat)effectiveScale
               defaultScale:(CGFloat)defaultScale
                 customized:(BOOL)customized
                   onCommit:(void (^)(CGFloat scale))onCommit
                    onReset:(void (^)(void))onReset {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];
     self.iconView.image = entry.iconImage;
     self.nameLabel.text = entry.displayName;
     self.bundleLabel.text = entry.bundleID;
@@ -990,7 +996,7 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
                                                                             action:@selector(handleModalClose)];
 
     _tabControl = [[UISegmentedControl alloc] initWithItems:@[@"Runtime Probe iOS 26", @"CarPlaySplit.log"]];
-    _tabControl.selectedSegmentIndex = 0;
+    _tabControl.selectedSegmentIndex = 1;
     _tabControl.selectedSegmentTintColor = CPSOLEDEmerald();
     [_tabControl setTitleTextAttributes:@{NSForegroundColorAttributeName: CPSOLEDTextPrimary()} forState:UIControlStateNormal];
     [_tabControl setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor blackColor],

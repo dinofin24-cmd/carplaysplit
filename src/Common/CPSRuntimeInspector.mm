@@ -68,7 +68,11 @@ static void CPSAppendPrefixSearch(NSMutableString *out, NSArray<NSString *> *pre
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         static int tok = 0;
+        static CFAbsoluteTime sLastProbeTS = 0;
         notify_register_dispatch(kCPSDarwinRuntimeProbe, &tok, dispatch_get_main_queue(), ^(__unused int t) {
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if ((now - sLastProbeTS) < 1.5) return;
+            sLastProbeTS = now;
             [self runProbeForCurrentProcessAndSave];
         });
     });

@@ -1256,28 +1256,115 @@ static void CPSApplyKeyboardCommand(NSString *cmd) {
     }
 }
 
-#pragma mark - Optional YouTube iPad 2-Column Hook (OFF by default)
+#pragma mark - True YouTube iPad Mode (UIDevice + UIWindow.traitOverrides + UIScreen + YTCommonUtils)
 
-typedef BOOL (*CPSYTIsIPadIMP)(id, SEL);
-static CPSYTIsIPadIMP gOrigYTIsIPad = NULL;
+typedef BOOL (*CPSYTBoolIMP)(id, SEL);
+static CPSYTBoolIMP gOrigYTIsIPad = NULL;
+static CPSYTBoolIMP gOrigYTIsIPhone = NULL;
+static CPSYTBoolIMP gOrigYTSmallWidth = NULL;
+static CPSYTBoolIMP gOrigYTDevIsIPad = NULL;
+static BOOL gYTHookedCommonUtils = NO;
 
 static BOOL CPSHookedYTIsIPad(id self, SEL _cmd) {
-    if (gIsYouTube && gYTiPadActive && gIsHostedInCarPlay) return YES;
+    if (gIsYouTube && gYTiPadActive) return YES;
     return gOrigYTIsIPad ? gOrigYTIsIPad(self, _cmd) : NO;
+}
+
+static BOOL CPSHookedYTIsIPhone(id self, SEL _cmd) {
+    if (gIsYouTube && gYTiPadActive) return NO;
+    return gOrigYTIsIPhone ? gOrigYTIsIPhone(self, _cmd) : YES;
+}
+
+static BOOL CPSHookedYTSmallWidth(id self, SEL _cmd) {
+    if (gIsYouTube && gYTiPadActive) return NO;
+    return gOrigYTSmallWidth ? gOrigYTSmallWidth(self, _cmd) : NO;
+}
+
+static BOOL CPSHookedYTDevIsIPad(id self, SEL _cmd) {
+    if (gIsYouTube && gYTiPadActive) return YES;
+    return gOrigYTDevIsIPad ? gOrigYTDevIsIPad(self, _cmd) : NO;
 }
 
 static void CPSInstallYouTubeIPadHookIfNeeded(void) {
     if (!gIsYouTube) return;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        Class cls = objc_getClass("YTCommonUtils");
-        if (cls) {
+    Class cls = objc_getClass("YTCommonUtils");
+    if (cls) {
+        if (!gOrigYTIsIPad) {
             Method m = class_getClassMethod(cls, NSSelectorFromString(@"isIPad"));
             if (m) {
-                gOrigYTIsIPad = (CPSYTIsIPadIMP)method_setImplementation(m, (IMP)CPSHookedYTIsIPad);
+                gOrigYTIsIPad = (CPSYTBoolIMP)method_setImplementation(m, (IMP)CPSHookedYTIsIPad);
+                gYTHookedCommonUtils = YES;
             }
         }
-    });
+        if (!gOrigYTIsIPhone) {
+            Method m = class_getClassMethod(cls, NSSelectorFromString(@"isIPhone"));
+            if (m) gOrigYTIsIPhone = (CPSYTBoolIMP)method_setImplementation(m, (IMP)CPSHookedYTIsIPhone);
+        }
+        if (!gOrigYTSmallWidth) {
+            Method m = class_getClassMethod(cls, NSSelectorFromString(@"isSmallWidthDevice"));
+            if (m) gOrigYTSmallWidth = (CPSYTBoolIMP)method_setImplementation(m, (IMP)CPSHookedYTSmallWidth);
+        }
+    }
+    Class devCls = objc_getClass("YTDeviceUtils");
+    if (devCls && !gOrigYTDevIsIPad) {
+        Method m = class_getClassMethod(devCls, NSSelectorFromString(@"isIPad"));
+        if (m) gOrigYTDevIsIPad = (CPSYTBoolIMP)method_setImplementation(m, (IMP)CPSHookedYTDevIsIPad);
+    }
+}
+
+static BOOL CPSReadSyncYTiPadDarwinState(void) {
+    int tok = -1;
+    BOOL active = NO;
+    if (notify_register_check(kCPSDarwinYTiPadState, &tok) == NOTIFY_STATUS_OK && tok != -1) {
+        uint64_t val = 0;
+        if (notify_get_state(tok, &val) == NOTIFY_STATUS_OK) {
+            active = (val == 1);
+        }
+        notify_cancel(tok);
+    }
+    return active;
+}
+
+static __thread BOOL tInYTTraitOverride = NO;
+
+static void CPSApplyYouTubeTraitOverridesToObject(id target, CGFloat widthHint) {
+    if (!gIsYouTube || !target || tInYTTraitOverride) return;
+    tInYTTraitOverride = YES;
+    @try {
+        id overrides = CPSSafeInvoke(target, @"traitOverrides");
+        if (overrides) {
+            if (gYTiPadActive) {
+                NSInteger hClass = (widthHint < 10.0 || widthHint >= 520.0)
+                    ? (NSInteger)UIUserInterfaceSizeClassRegular
+                    : (NSInteger)UIUserInterfaceSizeClassCompact;
+                CPSSafeInvokeVoidInt(overrides, @"setUserInterfaceIdiom:", (NSInteger)UIUserInterfaceIdiomPad);
+                CPSSafeInvokeVoidInt(overrides, @"setHorizontalSizeClass:", hClass);
+                CPSSafeInvokeVoidInt(overrides, @"setVerticalSizeClass:", (NSInteger)UIUserInterfaceSizeClassRegular);
+            } else {
+                CPSSafeInvokeVoidInt(overrides, @"setUserInterfaceIdiom:", (NSInteger)UIUserInterfaceIdiomUnspecified);
+                CPSSafeInvokeVoidInt(overrides, @"setHorizontalSizeClass:", (NSInteger)UIUserInterfaceSizeClassUnspecified);
+                CPSSafeInvokeVoidInt(overrides, @"setVerticalSizeClass:", (NSInteger)UIUserInterfaceSizeClassUnspecified);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    tInYTTraitOverride = NO;
+}
+
+static void CPSApplyYouTubeTraitsToAllWindows(void) {
+    if (!gIsYouTube) return;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)sc;
+        CGFloat sceneW = 0.0;
+        for (UIWindow *w in ws.windows) {
+            if (w.bounds.size.width > sceneW) sceneW = w.bounds.size.width;
+            CPSApplyYouTubeTraitOverridesToObject(w, w.bounds.size.width);
+            if ([w respondsToSelector:@selector(traitCollectionDidChange:)]) {
+                [w setNeedsLayout];
+            }
+        }
+        CPSApplyYouTubeTraitOverridesToObject(ws, sceneW);
+    }
 }
 
 #pragma mark - Client UDP Listener & Sync
@@ -1328,6 +1415,11 @@ static void CPSStartClientUDPBridge(void) {
                         else if ([part hasPrefix:@"hudSrc="]) gHUDSource = (CPSHUDSource)[[part substringFromIndex:7] integerValue];
                         else if ([part hasPrefix:@"hudDbg="]) gHUDDebugLog = [[part substringFromIndex:7] boolValue];
                     }
+                    if (gIsYouTube) {
+                        gYTiPadActive = CPSReadSyncYTiPadDarwinState();
+                        CPSInstallYouTubeIPadHookIfNeeded();
+                        CPSApplyYouTubeTraitsToAllWindows();
+                    }
                     CPSApplyDisplayLinkAndFreezeState();
                     CPSSyncHUDCollectorTimer();
                 } else if ([msg hasPrefix:@"HUD_CFG|"]) {
@@ -1342,6 +1434,11 @@ static void CPSStartClientUDPBridge(void) {
                     gIsHostedInCarPlay = YES;
                     gDeepFrozen = NO;
                     CPSApplyDisplayLinkAndFreezeState();
+                    if (gIsYouTube) {
+                        gYTiPadActive = CPSReadSyncYTiPadDarwinState();
+                        CPSInstallYouTubeIPadHookIfNeeded();
+                        CPSApplyYouTubeTraitsToAllWindows();
+                    }
                 } else if ([msg isEqualToString:@"CARPLAY_HOSTED|0"]) {
                     gIsHostedInCarPlay = NO;
                     CPSApplyDisplayLinkAndFreezeState();
@@ -1360,8 +1457,10 @@ static void CPSStartClientUDPBridge(void) {
                 } else if ([msg isEqualToString:@"YT_IPAD|1"]) {
                     gYTiPadActive = YES;
                     CPSInstallYouTubeIPadHookIfNeeded();
+                    CPSApplyYouTubeTraitsToAllWindows();
                 } else if ([msg isEqualToString:@"YT_IPAD|0"]) {
                     gYTiPadActive = NO;
+                    CPSApplyYouTubeTraitsToAllWindows();
                 } else if ([msg isEqualToString:@"CAM_ARM_RESUME"]) {
                     gWasPlayingBeforeCam = CPSIsMediaPlayingNow();
                     gArmedCameraResume = YES;
@@ -1398,6 +1497,51 @@ static void CPSQueryPrefsFromSpringBoard(void) {
 #pragma mark - Client Hooks
 
 %group CLIENT_HOOKS
+
+// 0. True YouTube iPad Idiom & Trait Propagation (ONLY active in YouTube while CarPlay/Simulator iPad mode is ON)
+%hook UIDevice
+
+- (UIUserInterfaceIdiom)userInterfaceIdiom {
+    if (gIsYouTube && gYTiPadActive) {
+        return UIUserInterfaceIdiomPad;
+    }
+    return %orig;
+}
+
+%end
+
+%hook UIWindow
+
+- (void)makeKeyAndVisible {
+    if (gIsYouTube && gYTiPadActive) {
+        CPSApplyYouTubeTraitOverridesToObject(self, self.bounds.size.width);
+    }
+    %orig;
+}
+
+- (void)setWindowScene:(UIWindowScene *)windowScene {
+    %orig;
+    if (gIsYouTube && gYTiPadActive) {
+        CPSApplyYouTubeTraitOverridesToObject(windowScene, self.bounds.size.width);
+        CPSApplyYouTubeTraitOverridesToObject(self, self.bounds.size.width);
+    }
+}
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    if (gIsYouTube && gYTiPadActive) {
+        CPSApplyYouTubeTraitOverridesToObject(self, frame.size.width);
+    }
+}
+
+- (void)setBounds:(CGRect)bounds {
+    %orig;
+    if (gIsYouTube && gYTiPadActive) {
+        CPSApplyYouTubeTraitOverridesToObject(self, bounds.size.width);
+    }
+}
+
+%end
 
 // 1. Smart Audio Mixing: ONLY Navigation apps get MixWithOthers + DuckOthers!
 //    Media apps (YouTube, Spotify...) keep exclusive Playback so Steering-Wheel buttons work natively!
@@ -1444,7 +1588,9 @@ static void CPSQueryPrefsFromSpringBoard(void) {
 
 %end
 
-// 2. Wireless CarPlay Video Fix: prevent black screen / "Connected to AirPlay" takeover
+// 2. Wireless CarPlay Video Fix + YouTube iPad UIScreen traitCollection fallback
+static __thread BOOL tInScreenTraitHook = NO;
+
 %hook UIScreen
 
 - (BOOL)isCaptured {
@@ -1452,6 +1598,31 @@ static void CPSQueryPrefsFromSpringBoard(void) {
         return NO;
     }
     return %orig;
+}
+
+- (UITraitCollection *)traitCollection {
+    UITraitCollection *orig = %orig;
+    if (!gIsYouTube || !gYTiPadActive || tInScreenTraitHook || !orig) return orig;
+    tInScreenTraitHook = YES;
+    UITraitCollection *res = orig;
+    @try {
+        static UITraitCollection *sPadRegTraits = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            sPadRegTraits = [UITraitCollection traitCollectionWithTraitsFromCollections:@[
+                [UITraitCollection traitCollectionWithUserInterfaceIdiom:UIUserInterfaceIdiomPad],
+                [UITraitCollection traitCollectionWithHorizontalSizeClass:UIUserInterfaceSizeClassRegular],
+                [UITraitCollection traitCollectionWithVerticalSizeClass:UIUserInterfaceSizeClassRegular]
+            ]];
+        });
+        if (sPadRegTraits) {
+            res = [UITraitCollection traitCollectionWithTraitsFromCollections:@[orig, sPadRegTraits]];
+        }
+    } @catch (__unused NSException *e) {
+        res = orig;
+    }
+    tInScreenTraitHook = NO;
+    return res;
 }
 
 %end
@@ -1702,6 +1873,11 @@ static void CPSQueryPrefsFromSpringBoard(void) {
     gIsHUDCandidate = CPSMatchesHUDSource(bid, CPSHUDSourceAuto);
     gIsYouTube = [bid isEqualToString:@"com.google.ios.youtube"];
 
+    if (gIsYouTube) {
+        // Read authoritative Darwin state synchronously BEFORE main()/UIApplicationMain runs
+        gYTiPadActive = CPSReadSyncYTiPadDarwinState();
+    }
+
     %init(CLIENT_HOOKS);
     if (gIsYouTube) {
         CPSInstallYouTubeIPadHookIfNeeded();
@@ -1713,6 +1889,10 @@ static void CPSQueryPrefsFromSpringBoard(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         CPSStartClientUDPBridge();
         CPSSyncHUDCollectorTimer();
+        if (gIsYouTube) {
+            CPSInstallYouTubeIPadHookIfNeeded();
+            CPSApplyYouTubeTraitsToAllWindows();
+        }
 
         // Redundant UIKit observers catch custom search bars (YouTube, Google Maps, Vietmap, Safari WKWebView, Flutter)
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -1734,13 +1914,41 @@ static void CPSQueryPrefsFromSpringBoard(void) {
             CPSScheduleKeyboardBlurIfIdle();
         }];
 
-        static int sClientPrefsTok = 0, sCarPlayActiveTok = 0;
+        static int sClientPrefsTok = 0, sCarPlayActiveTok = 0, sYTiPadTok = 0;
         notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
             CPSQueryPrefsFromSpringBoard();
         });
         notify_register_dispatch(kCPSDarwinCarPlayActive, &sCarPlayActiveTok, dispatch_get_main_queue(), ^(__unused int t) {
             CPSQueryPrefsFromSpringBoard();
         });
+        if (gIsYouTube) {
+            notify_register_dispatch(kCPSDarwinYTiPadState, &sYTiPadTok, dispatch_get_main_queue(), ^(__unused int t) {
+                gYTiPadActive = CPSReadSyncYTiPadDarwinState();
+                CPSInstallYouTubeIPadHookIfNeeded();
+                CPSApplyYouTubeTraitsToAllWindows();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CPSInstallYouTubeIPadHookIfNeeded();
+                CPSApplyYouTubeTraitsToAllWindows();
+                CGSize wsz = CGSizeZero;
+                NSInteger hCls = -1, vCls = -1, wIdiom = -1;
+                for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                    if ([sc isKindOfClass:[UIWindowScene class]]) {
+                        UIWindow *kw = ((UIWindowScene *)sc).windows.firstObject;
+                        if (kw) {
+                            wsz = kw.bounds.size;
+                            hCls = (NSInteger)kw.traitCollection.horizontalSizeClass;
+                            vCls = (NSInteger)kw.traitCollection.verticalSizeClass;
+                            wIdiom = (NSInteger)kw.traitCollection.userInterfaceIdiom;
+                            break;
+                        }
+                    }
+                }
+                CPSLog(@"YT_IPAD", @"YouTube client state: active=%d devIdiom=%ld winIdiom=%ld ytUtils=%d win=%.0fx%.0f hCls=%ld vCls=%ld",
+                       gYTiPadActive ? 1 : 0, (long)[UIDevice currentDevice].userInterfaceIdiom, (long)wIdiom,
+                       gYTHookedCommonUtils ? 1 : 0, wsz.width, wsz.height, (long)hCls, (long)vCls);
+            });
+        }
 
         if (gIsHUDCandidate) {
             // Re-run dynamic hook installer after 2.0s in case Flutter/CarPlay frameworks loaded lazily

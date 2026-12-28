@@ -56,8 +56,11 @@
                                                      symbol:@"textformat.size"
                                                        tint:CPSOLEDSkyBlue()
                                                      detail:^NSString * {
-        NSUInteger c = [CPSPreferences sharedInstance].perAppContentScales.count;
-        return (c == 0) ? @"Mặc định" : [NSString stringWithFormat:@"%lu app tùy chỉnh", (unsigned long)c];
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        NSUInteger c = p.perAppContentScales.count;
+        return (c == 0)
+            ? [NSString stringWithFormat:@"Theo mặc định (%ld%%)", (long)llround(p.contentScale * 100.0)]
+            : [NSString stringWithFormat:@"%lu app (ưu tiên riêng)", (unsigned long)c];
     } onTap:^{
         CPSPresentOLEDModal(weakSelf, [[CPSPerAppScaleModalController alloc] init]);
     }];
@@ -86,14 +89,14 @@
                                                 get:^BOOL { return [CPSPreferences sharedInstance].onCarKeyboardEnabled; }
                                                 set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"onCarKeyboardEnabled"]; }];
 
-    CPSSettingRow *ytRow = [CPSSettingRow switchRow:@"YouTube 2 cột kiểu iPad (1 màn)"
+    CPSSettingRow *ytRow = [CPSSettingRow switchRow:@"YouTube giao diện iPad (2 cột)"
                                              symbol:@"play.rectangle.on.rectangle.fill"
                                                tint:[UIColor systemRedColor]
                                                 get:^BOOL { return [CPSPreferences sharedInstance].youtubeIPad2ColEnabled; }
                                                 set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"youtubeIPad2ColEnabled"]; }];
 
     CPSSettingSection *splitSec = [CPSSettingSection sectionWithHeader:@"BỐ CỤC CHIA ĐÔI CARPLAY"
-                                                                footer:@"Kéo vạch giữa trên màn xe để chỉnh tỷ lệ 25–75%, chạm đúp để hoán đổi hai ô. Chạm vào ô % trên thanh trượt để đặt nhanh về 100%. Thu phóng chỉ áp dụng cho ứng dụng giao diện iPhone (UI Phone)."
+                                                                footer:@"Kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp để đổi bên. Chạm ô % để về 100%. Nếu app đã chỉnh tỷ lệ riêng thì sẽ ưu tiên hơn thanh mặc định. Bật YouTube iPad sẽ tự khởi động lại YouTube sang giao diện iPad (đẹp nhất khi mở 1 Màn)."
                                                                   rows:@[modeRow, ratioRow, scaleRow, perAppScaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
 
     // Section 2: Thanh Dock 4 Vị Trí
