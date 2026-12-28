@@ -62,13 +62,13 @@ def write_depictions(out_dir: str, main_ver: str, probe_ver: str):
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "**CarPlaySplit** là tweak chia đôi màn hình CarPlay tối ưu riêng cho **iPhone 11 / 11 Pro Max (A13 · 4GB RAM · OLED @3x)** chạy **iOS 26.0.1 · Dopamine 3.0 Rootless**.\n\n"
-                            "### Các tính năng nổi bật (v0.3.0):\n"
-                            "- **Thanh Dock tùy biến 4 vị trí (Trái [mặc định] / Phải / Trên / Dưới):** Giờ 24h, ngày dương + **Lịch Âm Việt Nam (UTC+7)**, biểu tượng nhiệt độ iPhone (`Mát / Ấm / Nóng`), chọn trực quan **4 App ghim** và nút **Home**.\n"
-                            "- **HUD Cảnh báo giao thông dạng Viên thuốc kính mờ:** Chọn nguồn **Vietmap LIVE / GOFA / Waze / Tự động**, hiện xuyên suốt cả Màn hình chính CarPlay lẫn Màn hình chia đôi, kéo thả tự do, biển tròn QCVN & nháy đỏ khi vượt tốc độ.\n"
-                            "- **Hybrid Split + Dual Split:** Giữ bản đồ CarPlay gốc bên Trái + mở App iPhone bên Phải, hoặc chia đôi 2 App iPhone (`40:60`, `50:50`, `60:40`, `70:30`, kéo vạch giữa, chạm đúp đổi bên).\n"
-                            "- **Tối ưu GPU `@3x`, 4GB RAM & màn OLED:** Khóa trần `logicalH <= 680pt`, giới hạn **24/30 FPS**, khóa màn hình đen 0 mW vẫn chạy GPU mượt (`BKSDisplayServicesSetScreenBlanked(0)`).\n"
-                            "- **Âm thanh giữ nút vô-lăng, Fix CarPlay không dây, Cinema 1 màn & Bàn phím cảm ứng trên màn xe.**"
+                            "**CarPlaySplit** là ứng dụng & tweak chia đôi màn hình CarPlay tối ưu riêng cho **iPhone 11 / 11 Pro Max (A13 · 4GB RAM · OLED @3x)** chạy **iOS 26.0.1 · Dopamine 3.0 Rootless**.\n\n"
+                            "### Các tính năng nổi bật (v0.4.0):\n"
+                            "- **Ứng dụng riêng ngay trên Màn hình chính (Nền tối OLED 3 Tab):** Mở 1 chạm vào thẳng 3 tab **Màn hình · HUD · Chung** với đầy đủ modal tùy chỉnh, không còn làm rối Cài đặt hệ thống.\n"
+                            "- **HUD Cảnh báo giao thông kính mờ viền xanh + Thanh chỉ làn R411:** Chọn nguồn **Vietmap LIVE / GOFA / Waze / Tự động**, bật/tắt tùy ý **16 loại biển báo QCVN** (mặc định bật hết), nháy viền đỏ vượt tốc độ, hiện cả Màn hình chính lẫn Chia đôi.\n"
+                            "- **Thanh Dock tùy biến 4 vị trí (Trái [mặc định] / Phải / Trên / Dưới):** Giờ 24h, ngày dương + **Lịch Âm Việt Nam (UTC+7)**, biểu tượng nhiệt độ iPhone (`Mát / Ấm / Nóng`), chọn **4 App ghim** và nút **Home**.\n"
+                            "- **Chia đôi tối giản không thanh tiêu đề:** Ứng dụng tràn trọn chiều cao ô, chỉ giữ duy nhất **1 nút đổi app** ở góc trên bên phải mỗi ô.\n"
+                            "- **Tối ưu GPU `@3x`, 4GB RAM & màn OLED 0 mW, trộn âm thanh giữ nút vô-lăng & Fix CarPlay không dây.**"
                         ),
                     },
                     {"class": "DepictionSeparatorView"},

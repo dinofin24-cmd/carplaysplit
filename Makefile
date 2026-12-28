@@ -44,7 +44,7 @@ CarPlaySplitClient_FRAMEWORKS = Foundation UIKit AVFoundation CoreMedia MediaPla
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-SUBPROJECTS += prefs
+SUBPROJECTS += app
 include $(THEOS_MAKE_PATH)/aggregate.mk
 
 after-install::

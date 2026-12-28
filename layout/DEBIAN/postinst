@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ -x /var/jb/usr/bin/uicache ]; then
+    /var/jb/usr/bin/uicache -p /var/jb/Applications/CarPlaySplit.app || true
+elif command -v uicache >/dev/null 2>&1; then
+    uicache -p /var/jb/Applications/CarPlaySplit.app || true
+fi
+
+exit 0

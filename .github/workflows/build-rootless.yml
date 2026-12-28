@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build CarPlaySplit v0.3.3 & CarPlayProbe (Apple Clang 21 + ld64-957.1 Native arm64e ABI)
+    name: Build CarPlaySplit v0.4.0 & CarPlayProbe (Apple Clang 21 + ld64-957.1 Native arm64e ABI)
     runs-on: ubuntu-24.04
 
     steps:
@@ -56,7 +56,7 @@ jobs:
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
 
-      - name: Build CarPlaySplit (3-dylib + Settings Prefs Bundle)
+      - name: Build CarPlaySplit (3-dylib + Home Screen OLED 3-Tab App)
         run: |
           make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
           ls -lh packages/
@@ -165,6 +165,18 @@ jobs:
               raise SystemExit("ABI VERIFICATION FAILED:\n- " + "\n- ".join(errors))
           assert checked >= 5, f"Expected >=5 fat Mach-O binaries, checked {checked}"
           print(f"SUCCESS: Verified {checked} fat arm64 + arm64e (0x80000002 + USERLAND24) Mach-O binaries!")
+
+          # Verify CarPlaySplit.app structure, uicache scripts, and removal of Apple Settings bundle
+          main_deb = [d for d in debs if "com.carplaysplit.tweak" in d][0]
+          contents = subprocess.check_output(["dpkg-deb", "-c", main_deb], text=True)
+          ctrl_dir = tempfile.mkdtemp()
+          subprocess.run(["dpkg-deb", "-e", main_deb, ctrl_dir], check=True)
+          assert "Applications/CarPlaySplit.app/CarPlaySplit" in contents, "Missing CarPlaySplit.app executable!"
+          assert "Applications/CarPlaySplit.app/Info.plist" in contents, "Missing CarPlaySplit.app Info.plist!"
+          assert "PreferenceBundles" not in contents and "PreferenceLoader" not in contents, "Old Apple Settings bundle still present!"
+          assert os.path.exists(os.path.join(ctrl_dir, "postinst")), "Missing DEBIAN/postinst (uicache)!"
+          assert os.path.exists(os.path.join(ctrl_dir, "postrm")), "Missing DEBIAN/postrm (uicache)!"
+          print("SUCCESS: Verified CarPlaySplit.app Home Screen package + uicache scripts + zero Apple Settings entry!")
           PY
 
       - name: Collect .deb packages & generate Sileo APT Repository
@@ -173,7 +185,7 @@ jobs:
           cp packages/*.deb dist/
           cp tools/probe_tweak/packages/*.deb dist/
           ls -lh dist/
-          python3 scripts/build_sileo_repo.py dist prefs/Resources repo_site
+          python3 scripts/build_sileo_repo.py dist app/Resources repo_site
           ls -la repo_site/ repo_site/debs/
 
       - name: Upload rootless .deb artifacts

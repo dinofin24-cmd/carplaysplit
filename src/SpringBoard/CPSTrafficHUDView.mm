@@ -294,6 +294,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         _sourceTag = @"HUD";
         _configuredSource = CPSHUDSourceAuto;
         _enabledSignMask = kCPSHUDSignMaskAll;
+        _laneGuidanceEnabled = YES;
+        _overspeedFlashEnabled = YES;
         _activeAlerts = [NSMutableArray array];
 
         self.backgroundColor = [UIColor clearColor];
@@ -449,6 +451,18 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     uint32_t clean = (enabledSignMask & kCPSHUDSignMaskAll);
     if (_enabledSignMask == clean) return;
     _enabledSignMask = clean;
+    [self applyVisualStateAnimated:YES];
+}
+
+- (void)setLaneGuidanceEnabled:(BOOL)laneGuidanceEnabled {
+    if (_laneGuidanceEnabled == laneGuidanceEnabled) return;
+    _laneGuidanceEnabled = laneGuidanceEnabled;
+    [self applyVisualStateAnimated:YES];
+}
+
+- (void)setOverspeedFlashEnabled:(BOOL)overspeedFlashEnabled {
+    if (_overspeedFlashEnabled == overspeedFlashEnabled) return;
+    _overspeedFlashEnabled = overspeedFlashEnabled;
     [self applyVisualStateAnimated:YES];
 }
 
@@ -695,7 +709,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         }
     }
 
-    BOOL showLanes = (!self.compactMode && self.activeLanes.count > 0);
+    BOOL showLanes = (!self.compactMode && self.laneGuidanceEnabled && self.activeLanes.count > 0);
     self.lanePillView.hidden = !showLanes;
     if (showLanes) {
         self.laneCanvasView.lanes = self.activeLanes;
@@ -709,7 +723,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         : [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
 
     UIColor *normalBorder = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72];
-    if (over && !self.flashTimer) {
+    if (over && self.overspeedFlashEnabled && !self.flashTimer) {
         __weak typeof(self) weakSelf = self;
         self.flashTimer = [NSTimer scheduledTimerWithTimeInterval:0.42 repeats:YES block:^(__unused NSTimer *t) {
             weakSelf.flashPhase = !weakSelf.flashPhase;
@@ -718,7 +732,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
                 : [UIColor colorWithRed:1.0 green:0.24 blue:0.20 alpha:0.38].CGColor;
             weakSelf.mainPillView.layer.borderWidth = weakSelf.flashPhase ? 2.1 : 1.3;
         }];
-    } else if (!over) {
+    } else if (!over || !self.overspeedFlashEnabled) {
         [self.flashTimer invalidate];
         self.flashTimer = nil;
         self.mainPillView.layer.borderWidth = 1.3;
@@ -772,7 +786,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     CGFloat laneW = 0.0;
     CGFloat totalH = mainH;
-    if (!self.compactMode && self.activeLanes.count > 0) {
+    if (!self.compactMode && self.laneGuidanceEnabled && self.activeLanes.count > 0) {
         CGFloat laneH = compactScreen ? 27.0 : 34.0;
         CGFloat laneGap = compactScreen ? 4.0 : 5.0;
         CGFloat perLane = compactScreen ? 26.0 : 34.0;

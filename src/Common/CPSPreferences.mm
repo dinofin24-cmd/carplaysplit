@@ -58,6 +58,8 @@
     _hudPosY = 0.08;
     _hudDebugLogEnabled = NO;
     _hudEnabledSignMask = kCPSHUDSignMaskAll;
+    _hudLaneGuidanceEnabled = YES;
+    _hudOverspeedFlashEnabled = YES;
 
     // Optional features OFF by default for 4GB RAM efficiency
     _youtubeIPad2ColEnabled = NO;
@@ -130,6 +132,8 @@
     } else {
         _hudEnabledSignMask = kCPSHUDSignMaskAll;
     }
+    if (d[@"hudLaneGuidanceEnabled"] != nil) _hudLaneGuidanceEnabled = [d[@"hudLaneGuidanceEnabled"] boolValue];
+    if (d[@"hudOverspeedFlashEnabled"] != nil) _hudOverspeedFlashEnabled = [d[@"hudOverspeedFlashEnabled"] boolValue];
 
     if (d[@"youtubeIPad2ColEnabled"] != nil) _youtubeIPad2ColEnabled = [d[@"youtubeIPad2ColEnabled"] boolValue];
 
@@ -164,6 +168,8 @@
         @"hudPosY": @(self.hudPosY),
         @"hudDebugLogEnabled": @(self.hudDebugLogEnabled),
         @"hudEnabledSignMask": @(self.hudEnabledSignMask & kCPSHUDSignMaskAll),
+        @"hudLaneGuidanceEnabled": @(self.hudLaneGuidanceEnabled),
+        @"hudOverspeedFlashEnabled": @(self.hudOverspeedFlashEnabled),
         @"youtubeIPad2ColEnabled": @(self.youtubeIPad2ColEnabled),
         @"speedBubbleEnabled": @(self.hudEnabled),
         @"debugOnMainScreen": @(self.debugOnMainScreen),
@@ -212,6 +218,12 @@
     uint32_t next = enabled ? kCPSHUDSignMaskAll : 0u;
     self.hudEnabledSignMask = next;
     [self updateValue:@(next) forKey:@"hudEnabledSignMask"];
+}
+
+- (void)resetHUDPositionToDefault {
+    self.hudPosX = 0.50;
+    self.hudPosY = 0.08;
+    [self save];
 }
 
 @end

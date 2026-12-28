@@ -214,7 +214,7 @@
 
     for (id p in proxies) {
         NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
-        if (!bid.length || [excluded containsObject:bid]) continue;
+        if (!bid.length || [excluded containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
         if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
         NSArray *tags = CPSSafeInvoke(p, @"appTags");
         if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;

@@ -15,6 +15,8 @@
 @property (nonatomic, weak) id<CPSTrafficHUDViewDelegate> delegate;
 @property (nonatomic, assign) CPSHUDSource configuredSource;
 @property (nonatomic, assign) uint32_t enabledSignMask;
+@property (nonatomic, assign) BOOL laneGuidanceEnabled;
+@property (nonatomic, assign) BOOL overspeedFlashEnabled;
 @property (nonatomic, assign) BOOL compactMode;
 
 /// Updates live speed (km/h, <0 means no GPS lock), QCVN speed limit (0 unchanged, <0 clear),

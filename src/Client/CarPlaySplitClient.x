@@ -1011,10 +1011,11 @@ static void CPSStartClientUDPBridge(void) {
     NSString *path = [[NSBundle mainBundle] bundlePath];
     if (!bid.length || !path.length) return;
 
-    // Exclude system daemons, SpringBoard, CarPlayApp, Preferences
+    // Exclude system daemons, SpringBoard, CarPlayApp, Preferences, and our own CarPlaySplit app
     if ([bid isEqualToString:@"com.apple.springboard"] ||
         [bid isEqualToString:@"com.apple.CarPlayApp"] ||
-        [bid isEqualToString:@"com.apple.Preferences"]) {
+        [bid isEqualToString:@"com.apple.Preferences"] ||
+        [bid isEqualToString:@"com.carplaysplit.app"]) {
         return;
     }
 
