@@ -435,16 +435,19 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)triggerHUDDemoPreview {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    if (!prefs.hudEnabled) {
-        prefs.hudEnabled = YES;
-        [prefs save];
-    }
+    [prefs reload];
+    BOOL dirty = NO;
+    if (!prefs.enabled) { prefs.enabled = YES; dirty = YES; }
+    if (!prefs.hudEnabled) { prefs.hudEnabled = YES; dirty = YES; }
+    if (dirty) [prefs save];
+
     if (!self.rootWindow) {
         [self setDebugMainScreenOverlay:YES];
     }
     [self.rootWindow reloadDockAndHUDFromPreferences];
     [self.rootWindow.trafficHUDView runDemoPreview];
-    CPSLog(@"HUD", @"Triggered 10s Traffic Alert HUD demo preview (source=%@)", CPSHUDSourceDisplayName(prefs.hudSource));
+    CPSLog(@"HUD", @"Triggered 10s Traffic Alert HUD demo preview (source=%@ windowReady=%d)",
+           CPSHUDSourceDisplayName(prefs.hudSource), self.rootWindow ? 1 : 0);
 }
 
 - (void)releaseBundleIDBackToPhone:(NSString *)bundleID {

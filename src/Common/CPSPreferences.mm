@@ -45,7 +45,7 @@
     _dockEnabled = YES;
     _dockPosition = CPSDockPositionLeft;
     _dockBundleIDs = @[
-        @"com.vietmap.live",
+        @"vn.vietmap.live",
         @"com.google.ios.youtube",
         @"com.google.Maps",
         @"com.waze.iphone"

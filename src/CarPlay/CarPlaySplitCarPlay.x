@@ -27,6 +27,7 @@ static void CPSApplyHybridInsetsToRootVC(void) {
 }
 
 static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
+    [[CPSPreferences sharedInstance] reload];
     if (![CPSPreferences sharedInstance].enabled) return;
     if (dash) gCurrentDashboard = dash;
     id d = gCurrentDashboard;
@@ -67,7 +68,18 @@ static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
             gDashboardRootVC = rootVC;
         }
         id layoutEngine = CPSSafeInvoke(rootVC, @"layoutEngine");
-        CGRect sbFrame = CPSSafeInvokeRect(layoutEngine, @"statusBarWindowFrame", CGRectZero);
+
+        // iOS 26.0.1 primaryDockWindowFrame / dockHostWindowFrame (with iOS 15-18 statusBarWindowFrame fallback)
+        CGRect sbFrame = CPSSafeInvokeRect(rootVC, @"primaryDockWindowFrame", CGRectZero);
+        if (CGRectIsEmpty(sbFrame)) {
+            sbFrame = CPSSafeInvokeRect(layoutEngine, @"primaryDockWindowFrame", CGRectZero);
+        }
+        if (CGRectIsEmpty(sbFrame)) {
+            sbFrame = CPSSafeInvokeRect(layoutEngine, @"dockHostWindowFrame", CGRectZero);
+        }
+        if (CGRectIsEmpty(sbFrame)) {
+            sbFrame = CPSSafeInvokeRect(layoutEngine, @"statusBarWindowFrame", CGRectZero);
+        }
         if (CGRectIsEmpty(sbFrame)) {
             UIWindow *sbWin = CPSSafeInvoke(d, @"statusBarWindow");
             if ([sbWin isKindOfClass:[UIWindow class]] && !CGRectIsEmpty(sbWin.frame)) {
@@ -75,8 +87,10 @@ static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
             }
         }
 
-        contentFrame = fullBounds;
-        if (!CGRectIsEmpty(sbFrame) && sbFrame.size.width < fullBounds.size.width * 0.30) {
+        CGRect safeInsetArea = CPSSafeInvokeRect(env, @"currentStatusBarInsetSafeViewAreaFrame", CGRectZero);
+        if (safeInsetArea.size.width >= 160.0 && safeInsetArea.size.height >= 140.0) {
+            contentFrame = safeInsetArea;
+        } else if (!CGRectIsEmpty(sbFrame) && sbFrame.size.width < fullBounds.size.width * 0.30) {
             if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(fullBounds)) {
                 CGFloat cutX = CGRectGetMaxX(sbFrame);
                 contentFrame = CGRectMake(cutX, fullBounds.origin.y, MAX(160.0, CGRectGetMaxX(fullBounds) - cutX), fullBounds.size.height);
@@ -153,6 +167,39 @@ static void CPSStartCarPlayUDPListener(void) {
 
 %hook DBDashboard
 
+// Exact iOS 26.0.1 init + startup hooks (verified from CarPlayApp probe)
+- (id)initWithRootScene:(id)rootScene environmentConfiguration:(id)env defaultSceneWorkspaceIdentifier:(id)wsID {
+    id obj = %orig;
+    if (obj) {
+        gCurrentDashboard = obj;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CPSSendMetricsToSpringBoard(obj, @"initWithRootScene");
+        });
+    }
+    return obj;
+}
+
+- (void)_animateStartupToHomeScreen {
+    %orig;
+    gCurrentDashboard = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CPSSendMetricsToSpringBoard(self, @"startupHome");
+    });
+}
+
+- (void)_screenDidBecomeAvailable:(id)arg {
+    %orig;
+    gCurrentDashboard = self;
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_RETURN");
+    CPSSendMetricsToSpringBoard(self, @"screenDidBecomeAvailable");
+}
+
+- (void)_screenDidBecomeUnavailable:(id)arg {
+    %orig;
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_UNAVAILABLE");
+}
+
+// Legacy iOS 15–18 fallbacks
 - (void)handleConnect {
     %orig;
     gCurrentDashboard = self;
@@ -204,9 +251,17 @@ static void CPSStartCarPlayUDPListener(void) {
     CPSStartCarPlayUDPListener();
     [CPSRuntimeInspector registerDarwinProbeListener];
 
+    static int sCPPrefsTok = 0;
+    notify_register_dispatch(kCPSDarwinPrefsChanged, &sCPPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
+        [[CPSPreferences sharedInstance] reload];
+        if (gCurrentDashboard) {
+            CPSSendMetricsToSpringBoard(gCurrentDashboard, @"prefsChanged");
+        }
+    });
+
     if (NSClassFromString(@"DBDashboard")) {
         %init(DB_DASHBOARD_HOOKS);
-        CPSLog(@"CARPLAY", @"Hooked DBDashboard safely");
+        CPSLog(@"CARPLAY", @"Hooked DBDashboard safely (iOS 26.0.1 + legacy)");
     }
     if (NSClassFromString(@"DBDashboardRootViewController")) {
         %init(DB_ROOTVC_HOOKS);

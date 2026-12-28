@@ -147,7 +147,7 @@
 
 - (void)resetDefaults {
     self.selectedBundleIDs = [NSMutableArray arrayWithArray:@[
-        @"com.vietmap.live",
+        @"vn.vietmap.live",
         @"com.google.ios.youtube",
         @"com.google.Maps",
         @"com.waze.iphone"

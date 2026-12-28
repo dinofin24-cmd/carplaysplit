@@ -801,6 +801,15 @@ static void CPSStartClientUDPBridge(void) {
     if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
         [self setAllowsExternalPlayback:NO];
     }
+    if (CPSIsHUDCollectorActiveNow()) {
+        AVAsset *asset = self.currentItem.asset;
+        if ([asset isKindOfClass:[AVURLAsset class]]) {
+            NSString *fname = ((AVURLAsset *)asset).URL.lastPathComponent;
+            if (fname.length) {
+                CPSParseAndEmitTrafficText(fname, @"AVPlayer");
+            }
+        }
+    }
     %orig;
 }
 
@@ -981,5 +990,23 @@ static void CPSStartClientUDPBridge(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         CPSStartClientUDPBridge();
         CPSSyncHUDCollectorTimer();
+
+        static int sClientPrefsTok = 0;
+        notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
+            if (gClientListenFD >= 0 && gClientListenPort > 1024 && gMyBundleID.length) {
+                struct sockaddr_in sbAddr;
+                memset(&sbAddr, 0, sizeof(sbAddr));
+                sbAddr.sin_family = AF_INET;
+                sbAddr.sin_port = htons(kCPSUDPPortSpringBoard);
+                sbAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                NSString *q = [NSString stringWithFormat:@"PREFS?|%@|%u", gMyBundleID, gClientListenPort];
+                NSData *qd = [q dataUsingEncoding:NSUTF8StringEncoding];
+                sendto(gClientListenFD, qd.bytes, qd.length, MSG_DONTWAIT, (const struct sockaddr *)&sbAddr, sizeof(sbAddr));
+            }
+        });
+
+        if (gIsHUDCandidate) {
+            CPSLog(@"HUD_CLIENT", @"Attached 4-channel HUD collector to %@ (port=%u)", gMyBundleID, gClientListenPort);
+        }
     });
 }

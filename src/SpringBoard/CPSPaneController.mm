@@ -112,7 +112,7 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     [_retryButton addTarget:self action:@selector(handleRetry) forControlEvents:UIControlEventTouchUpInside];
     [_contentContainer addSubview:_retryButton];
 
-    UITapGestureRecognizer *focusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleFocus)];
+    UITapGestureRecognizer *focusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleFocus:)];
     focusTap.cancelsTouchesInView = NO;
     [_contentContainer addGestureRecognizer:focusTap];
 }
@@ -303,8 +303,14 @@ static const CGFloat kCPSPaneHeaderHeight = 28.0;
     }
 }
 
-- (void)handleFocus {
+- (void)handleFocus:(UITapGestureRecognizer *)tap {
     if (!self.bundleIdentifier.length) {
+        if (tap && !self.pickAppButton.hidden) {
+            CGPoint pt = [tap locationInView:self.contentContainer];
+            if (CGRectContainsPoint(CGRectInset(self.pickAppButton.frame, -6.0, -6.0), pt)) {
+                return;
+            }
+        }
         [self handleSwitch];
         return;
     }
