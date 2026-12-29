@@ -31,6 +31,9 @@
             badgeValue:(NSInteger)badgeValue
              sourceTag:(NSString *)sourceTag;
 
+/// Clears an active alert category immediately (e.g. when car has passed a camera or speed zone).
+- (void)clearAlertCode:(NSString *)alertCode;
+
 /// Updates optional bottom R411 lane guidance pill (e.g. "SL:1,S:1,SR:1"; empty/nil clears it).
 - (void)updateLaneGuidanceSpec:(NSString *)laneSpec;
 

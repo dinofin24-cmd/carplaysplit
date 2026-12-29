@@ -37,6 +37,7 @@
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) BOOL youtubeIPad2ColMode;
 @property (nonatomic, assign) BOOL dualSplitPane;
+@property (nonatomic, assign) BOOL deferSceneMutation;
 
 // Shared thread-safe helpers for SpringBoard FBScene hooks
 + (BOOL)isSceneRegisteredAsActive:(id)scene;

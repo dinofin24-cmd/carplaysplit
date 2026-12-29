@@ -966,12 +966,16 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             CGFloat dist = fabs(ratio - snaps[i]);
             if (dist < bestDist) { bestDist = dist; best = snaps[i]; }
         }
+        self.leftPane.liveDragPreview = NO;
+        self.rightPane.liveDragPreview = NO;
         self.splitRatio = best;
         [self relayoutAnimated:YES];
         if ([self.delegate respondsToSelector:@selector(splitRootWindow:didChangeSplitRatio:)]) {
             [self.delegate splitRootWindow:self didChangeSplitRatio:self.splitRatio];
         }
     } else {
+        self.leftPane.liveDragPreview = YES;
+        self.rightPane.liveDragPreview = YES;
         self.splitRatio = ratio;
         [self relayoutAnimated:NO];
     }

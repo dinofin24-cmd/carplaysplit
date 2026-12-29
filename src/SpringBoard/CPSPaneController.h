@@ -29,6 +29,7 @@
 @property (nonatomic, assign) BOOL headerHidden;
 @property (nonatomic, assign) BOOL showCinemaFullButton;
 @property (nonatomic, assign) BOOL dualSplitMode;
+@property (nonatomic, assign) BOOL liveDragPreview;
 @property (nonatomic, assign) CGFloat topRightButtonExtraRightInset;
 
 - (instancetype)initWithSide:(CPSPaneSide)side;
@@ -40,5 +41,6 @@
 - (void)adjustZoomBy:(CGFloat)delta;
 - (void)refreshAfterScreenReturn;
 - (void)teardown;
+- (void)teardownKeepingForeground:(BOOL)keepForeground;
 
 @end

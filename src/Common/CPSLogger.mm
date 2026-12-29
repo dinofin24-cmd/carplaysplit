@@ -1,6 +1,8 @@
 #import "CPSLogger.h"
 #import "CPSCommon.h"
 #import <os/log.h>
+#include <sys/time.h>
+#include <time.h>
 
 static os_log_t CPSOSLog(void) {
     static os_log_t logger = NULL;
@@ -71,14 +73,20 @@ void CPSLogWrite(NSString *tag, NSString *format, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
 
-    static NSDateFormatter *df = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        df = [[NSDateFormatter alloc] init];
-        df.dateFormat = @"HH:mm:ss.SSS";
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm tmBuf;
+    localtime_r(&tv.tv_sec, &tmBuf);
+    char ts[24];
+    snprintf(ts, sizeof(ts), "%02d:%02d:%02d.%03d",
+             tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, (int)(tv.tv_usec / 1000));
+
+    static NSString *sProcName = nil;
+    static dispatch_once_t procOnce;
+    dispatch_once(&procOnce, ^{
+        sProcName = [[NSProcessInfo processInfo].processName copy] ?: @"proc";
     });
-    NSString *proc = [[NSProcessInfo processInfo] processName] ?: @"proc";
-    NSString *line = [NSString stringWithFormat:@"[%@][%@][%@] %@", [df stringFromDate:[NSDate date]], proc, tag ?: @"CORE", msg];
+    NSString *line = [NSString stringWithFormat:@"[%s][%@][%@] %@", ts, sProcName, tag ?: @"CORE", msg];
 
     os_log(CPSOSLog(), "%{public}@", line);
 

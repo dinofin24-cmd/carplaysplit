@@ -209,15 +209,21 @@ static void CPSNavigateCarPlayToAppGridHome(void) {
         } else {
             // Already on CarPlay Home: ensure App Icons Grid page is shown (not Dashboard widgets)
             id homeVC = CPSSafeInvoke(rootVC, @"homeViewController");
-            BOOL onToday = CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
-                           CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO);
-            NSInteger pageIdx = CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1);
+            BOOL hasTodaySel = (homeVC && ([homeVC respondsToSelector:NSSelectorFromString(@"todayViewVisible")] ||
+                                           [homeVC respondsToSelector:NSSelectorFromString(@"isTodayViewVisible")]));
+            BOOL hasPageSel  = (homeVC && [homeVC respondsToSelector:NSSelectorFromString(@"currentPageIndex")]);
+            BOOL onToday = hasTodaySel && (CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
+                                           CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO));
+            NSInteger pageIdx = hasPageSel ? CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1) : -1;
+
             if (onToday || pageIdx == 0) {
                 CPSSwitchHomeVCToAppGridIfOnDashboard(d, rootVC);
-            } else if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
-                // On iOS 26 if homeVC doesn't expose todayViewVisible/currentPageIndex, check if rootVC is showing widgets
-                if (homeVC == nil) {
+            } else if (!hasTodaySel && !hasPageSel) {
+                // iOS 26 DBDashboardHomeViewController does not expose legacy todayViewVisible/currentPageIndex;
+                // invoke native _handleReturnToHomeScreenEvent: to toggle off Dashboard widgets onto App Icons Grid!
+                if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
                     CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
+                    usedWorkspace = YES;
                 }
             }
         }

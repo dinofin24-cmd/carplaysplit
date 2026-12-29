@@ -320,6 +320,14 @@ static UIImage *CPSDockIconForBundleID(NSString *bid) {
 #pragma mark - Clock, Vietnamese Lunar Calendar & Thermal State
 
 - (void)refreshClockAndThermal {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshClockAndThermal];
+        });
+        return;
+    }
+
     static NSDateFormatter *sTimeFmt = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{

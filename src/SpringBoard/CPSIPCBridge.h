@@ -23,6 +23,7 @@
                                     badgeValue:(NSInteger)badgeValue
                                     alertTitle:(NSString *)alertTitle;
 - (void)ipcBridgeDidReceiveHUDLaneSpec:(NSString *)laneSpec fromBundleID:(NSString *)bundleID;
+- (void)ipcBridgeDidReceiveHUDClearAlertCode:(NSString *)alertCode fromBundleID:(NSString *)bundleID;
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
 @end

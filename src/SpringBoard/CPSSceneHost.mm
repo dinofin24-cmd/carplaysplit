@@ -13,13 +13,13 @@
 @implementation CPSActiveSceneSnapshot
 @end
 
-static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
-    static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *dict = nil;
+static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
+    static NSMapTable<id, CPSActiveSceneSnapshot *> *map = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        dict = [NSMutableDictionary dictionary];
+        map = [NSMapTable weakToStrongObjectsMapTable];
     });
-    return dict;
+    return map;
 }
 
 @interface CPSSceneHost ()
@@ -44,40 +44,45 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
 
 + (void)registerActiveScene:(id)scene logicalFrame:(CGRect)frame orientation:(UIInterfaceOrientation)orientation {
     if (!scene) return;
-    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    NSMapTable<id, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
     @synchronized (reg) {
-        NSValue *key = [NSValue valueWithNonretainedObject:scene];
-        CPSActiveSceneSnapshot *snap = reg[key] ?: [[CPSActiveSceneSnapshot alloc] init];
+        CPSActiveSceneSnapshot *snap = [reg objectForKey:scene] ?: [[CPSActiveSceneSnapshot alloc] init];
         snap.logicalFrame = frame;
         snap.orientation = orientation;
-        reg[key] = snap;
+        [reg setObject:snap forKey:scene];
     }
 }
 
 + (void)unregisterActiveScene:(id)scene {
     if (!scene) return;
-    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    NSMapTable<id, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
     @synchronized (reg) {
-        [reg removeObjectForKey:[NSValue valueWithNonretainedObject:scene]];
+        [reg removeObjectForKey:scene];
     }
 }
 
 + (BOOL)isSceneRegisteredAsActive:(id)scene {
     if (!scene) return NO;
-    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    if ([scene respondsToSelector:@selector(isValid)] && !CPSSafeInvokeBool(scene, @"isValid", YES)) {
+        return NO;
+    }
+    NSMapTable<id, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
     @synchronized (reg) {
-        return (reg[[NSValue valueWithNonretainedObject:scene]] != nil);
+        return ([reg objectForKey:scene] != nil);
     }
 }
 
 + (void)applyRegisteredOverrideForScene:(id)scene mutableSettings:(id)mutableSettings {
     if (!scene || !mutableSettings) return;
+    if ([scene respondsToSelector:@selector(isValid)] && !CPSSafeInvokeBool(scene, @"isValid", YES)) {
+        return;
+    }
     CGRect frame = CGRectZero;
     UIInterfaceOrientation orient = UIInterfaceOrientationPortrait;
     BOOL found = NO;
-    NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
+    NSMapTable<id, CPSActiveSceneSnapshot *> *reg = CPSActiveSceneRegistry();
     @synchronized (reg) {
-        CPSActiveSceneSnapshot *snap = reg[[NSValue valueWithNonretainedObject:scene]];
+        CPSActiveSceneSnapshot *snap = [reg objectForKey:scene];
         if (snap) {
             frame = snap.logicalFrame;
             orient = snap.orientation;
@@ -465,6 +470,9 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         orientation:(UIInterfaceOrientation)orientation
          foreground:(BOOL)foreground {
     if (!scene) return;
+    if ([scene respondsToSelector:@selector(isValid)] && !CPSSafeInvokeBool(scene, @"isValid", YES)) {
+        return;
+    }
     CGRect frame = CGRectMake(0, 0, MAX(logicalSize.width, 160.0), MAX(logicalSize.height, 160.0));
 
     void (^apply)(id) = ^(id s) {
@@ -655,10 +663,24 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
     if (!self.isActive || !self.hostedView || !self.scene) return;
     if (targetFrame.size.width < 40.0 || targetFrame.size.height < 40.0) return;
 
-    CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    CGSize phoneSize = [UIScreen mainScreen].bounds.size;
     CGFloat W = targetFrame.size.width;
     CGFloat H = targetFrame.size.height;
+
+    // During live divider drag, smoothly transform the existing hosted view WITHOUT flooding FrontBoard at 60Hz!
+    if (self.deferSceneMutation && !CGRectIsEmpty(self.lastLogicalFrame)) {
+        UIView *targetWrap = self.scaleWrapperView ?: self.hostedView;
+        CGFloat sx = W / MAX(self.lastLogicalFrame.size.width, 1.0);
+        CGFloat sy = H / MAX(self.lastLogicalFrame.size.height, 1.0);
+        CGFloat s = MIN(sx, sy);
+        targetWrap.transform = CGAffineTransformIdentity;
+        targetWrap.bounds = self.lastLogicalFrame;
+        targetWrap.center = CGPointMake(W * 0.5, H * 0.5);
+        targetWrap.transform = CGAffineTransformMakeScale(s, s);
+        return;
+    }
+
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    CGSize phoneSize = [UIScreen mainScreen].bounds.size;
     CGFloat aspect = W / MAX(H, 1.0);
     BOOL hasCustom = [prefs hasCustomContentScaleForBundleID:self.bundleIdentifier];
     CGFloat prefScale = [prefs effectiveContentScaleForBundleID:self.bundleIdentifier];
@@ -671,7 +693,7 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
 
     if (self.cinemaFullscreen && W >= H) {
         // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 480000.0 : 780000.0;
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 460000.0 : 720000.0;
         CGFloat lh = round(500.0 - t * 240.0); // 500 (50%) -> 380 (100%) -> 260 (150%)
         CGFloat lw = round(lh * aspect);
         if (lw * lh > maxArea) {
@@ -685,12 +707,11 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] && W > H) {
-        // Full edge-to-edge YouTube iPad 2-Column mode (zero left/right black bars even on 2.5:1 ultrawide!)
-        // Client UIDevice + UIWindow.traitOverrides ensures (Pad, Regular, Regular) regardless of logical height.
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 600000.0 : 960000.0;
+        // Full edge-to-edge YouTube iPad 2-Column mode (capped for 4GB RAM @3x VRAM safety)
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 480000.0 : 780000.0;
         CGFloat lwMin = 660.0;
-        CGFloat lwMax = MIN(1320.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
-        if (lwMax < lwMin + 120.0) lwMax = lwMin + 120.0;
+        CGFloat lwMax = MIN(1080.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
+        if (lwMax < lwMin + 100.0) lwMax = lwMin + 100.0;
 
         CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
         CGFloat lh = MAX(260.0, round(lw / MAX(aspect, 0.5)));
@@ -701,8 +722,8 @@ static NSMutableDictionary<NSValue *, CPSActiveSceneSnapshot *> *CPSActiveSceneR
         // True direct-ratio UI Phone Scaling (50% .. 150%) with exact pane aspect ratio & 4GB RAM @3x VRAM ceiling:
         // 50% -> ~0.50-0.60x (small/dense), 100% -> 1.00x (native density), 150% -> ~1.35-1.50x (big driving UI)
         CGFloat maxArea = prefs.gpu3xThermalCapEnabled
-            ? (self.dualSplitPane ? 420000.0 : 580000.0)
-            : (self.dualSplitPane ? 680000.0 : 960000.0);
+            ? (self.dualSplitPane ? 400000.0 : 520000.0)
+            : (self.dualSplitPane ? 640000.0 : 880000.0);
 
         CGFloat lw = round(W / userScale);
         CGFloat lh = round(H / userScale);

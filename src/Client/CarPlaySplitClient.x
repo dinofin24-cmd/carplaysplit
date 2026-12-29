@@ -55,9 +55,15 @@ static void CPSEnsureClientTables(void) {
     });
 }
 
-#pragma mark - 7-Channel Traffic Alert HUD Collector (Vietmap LIVE Flutter / GOFA / Waze)
+#pragma mark - Authoritative Traffic Alert HUD Collector (Vietmap LIVE Flutter / GOFA / Waze)
 
 static NSTimeInterval gHUDLastDebugLogTS = 0;
+static NSTimeInterval gHUDLastFlutterSpeedTS = 0;
+static NSTimeInterval gHUDLastVMCamEmitTS = 0;
+static NSInteger gHUDLastVMCamDist = -1;
+static NSString *gHUDLastVMCamCode = nil;
+static BOOL gVMHadActiveCam = NO;
+static BOOL gVMHadActiveNextSpeed = NO;
 static NSMutableDictionary<NSString *, NSNumber *> *gHUDRateLimitMap = nil;
 
 static BOOL CPSIsHUDCollectorActiveNow(void) {
@@ -87,11 +93,11 @@ static BOOL CPSHUDAllowEventKey(NSString *key, NSTimeInterval cooldown) {
 static void CPSHUDDebugLogThrottled(NSString *channel, NSString *tag, NSString *summary) {
     if (!gHUDDebugLog || !summary.length) return;
     NSString *key = [NSString stringWithFormat:@"DBG|%@|%@", channel ?: @"?", tag ?: @"?"];
-    if (!CPSHUDAllowEventKey(key, 1.5)) return;
+    if (!CPSHUDAllowEventKey(key, 2.0)) return;
     NSTimeInterval now = CACurrentMediaTime();
-    if ((now - gHUDLastDebugLogTS) < 0.25) return;
+    if ((now - gHUDLastDebugLogTS) < 0.30) return;
     gHUDLastDebugLogTS = now;
-    NSString *cut = (summary.length > 220) ? [[summary substringToIndex:220] stringByAppendingString:@"…"] : summary;
+    NSString *cut = (summary.length > 260) ? [[summary substringToIndex:260] stringByAppendingString:@"…"] : summary;
     CPSLog(@"HUD_RAW", @"[%@][%@] %@", gMyBundleID, channel ?: @"?", cut);
 }
 
@@ -102,6 +108,12 @@ static void CPSEmitHUDPacket(NSInteger speedKmh, NSInteger speedLimit, NSString 
     NSString *pkt = [NSString stringWithFormat:@"HUD_DATA|%@|%ld|%ld|%@|%ld|%@|%ld",
                      gMyBundleID, (long)speedKmh, (long)speedLimit, cleanCode, (long)distM, cleanTitle, (long)badgeValue];
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, pkt);
+}
+
+static void CPSEmitHUDClear(NSString *alertCode) {
+    if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length || !alertCode.length) return;
+    NSString *clean = [alertCode stringByReplacingOccurrencesOfString:@"|" withString:@"_"];
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"HUD_CLEAR|%@|%@", gMyBundleID, clean]);
 }
 
 static void CPSEmitHUDLaneSpec(NSString *laneSpec) {
@@ -128,10 +140,9 @@ static NSInteger CPSExtractQCVNSpeedLimitFromText(NSString *text) {
                          [low containsString:@"toc_do"] || [low containsString:@"giới hạn"] ||
                          [low containsString:@"gioi han"] || [low containsString:@"gioi_han"] ||
                          [low containsString:@"tối đa"] || [low containsString:@"toi da"] ||
-                         [low containsString:@"speed"] || [low containsString:@"limit"] ||
-                         [low containsString:@"km/h"] || [low containsString:@"kmh"] ||
-                         [low containsString:@"max_"] || [low containsString:@"sign_"] ||
-                         [low containsString:@"bien_"] || [low containsString:@"ic_"]);
+                         [low containsString:@"speed_limit"] || [low containsString:@"speedlimit"] ||
+                         [low containsString:@"max_speed"] || [low containsString:@"maxspeed"] ||
+                         [low containsString:@"km/h"] || [low containsString:@"next_speed"]);
     if (!hasLimitHint) return 0;
 
     static NSRegularExpression *sNumRe = nil;
@@ -152,7 +163,7 @@ static NSInteger CPSExtractDistanceMetersFromText(NSString *text) {
     static NSRegularExpression *sDistRe = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        sDistRe = [NSRegularExpression regularExpressionWithPattern:@"([0-9]+(?:[\\.,][0-9]+)?)\\s*(km|m|mét|met)(?:[^a-z]|$)" options:0 error:nil];
+        sDistRe = [NSRegularExpression regularExpressionWithPattern:@"(?:^|[^0-9a-z])([0-9]+(?:[\\.,][0-9]+)?)\\s*(km|m|mét|met)(?:[^a-z0-9]|$)" options:0 error:nil];
     });
     NSTextCheckingResult *m = [sDistRe firstMatchInString:low options:0 range:NSMakeRange(0, low.length)];
     if (m && m.numberOfRanges >= 3) {
@@ -160,11 +171,12 @@ static NSInteger CPSExtractDistanceMetersFromText(NSString *text) {
         double val = [numStr doubleValue];
         NSString *unit = [low substringWithRange:[m rangeAtIndex:2]];
         NSInteger meters = [unit isEqualToString:@"km"] ? (NSInteger)llround(val * 1000.0) : (NSInteger)llround(val);
-        if (meters >= 10 && meters <= 5000) return meters;
+        if (meters >= 10 && meters <= 3000) return meters;
     }
     return 0;
 }
 
+// Strict QCVN traffic warning classifier (ONLY called on real voice/TTS/CarPlay-alert/explicit sign payloads!)
 static BOOL CPSClassifyTrafficText(NSString *rawText,
                                    NSInteger fallbackDist,
                                    NSString **outCode,
@@ -172,11 +184,11 @@ static BOOL CPSClassifyTrafficText(NSString *rawText,
                                    NSInteger *outParsedLimit,
                                    NSInteger *outDist,
                                    NSInteger *outBadge) {
-    if (!rawText.length) return NO;
+    if (!rawText.length || rawText.length > 260) return NO;
     NSString *low = rawText.lowercaseString;
     NSInteger parsedLimit = CPSExtractQCVNSpeedLimitFromText(rawText);
     NSInteger parsedDist = CPSExtractDistanceMetersFromText(rawText);
-    if (parsedDist <= 0 && fallbackDist >= 10 && fallbackDist <= 5000) {
+    if (parsedDist <= 0 && fallbackDist >= 10 && fallbackDist <= 3000) {
         parsedDist = fallbackDist;
     }
 
@@ -184,96 +196,92 @@ static BOOL CPSClassifyTrafficText(NSString *rawText,
     NSString *alertTitle = nil;
     NSInteger badgeValue = 0;
 
-    // 16 QCVN traffic warning sign categories (Vietnamese + accented/unaccented + English + asset codes)
-    if ([low containsString:@"đèn đỏ"] || [low containsString:@"den do"] || [low containsString:@"den_do"] ||
-        [low containsString:@"redlight"] || [low containsString:@"red_light"] || [low containsString:@"vuot_den"] ||
-        [low containsString:@"vượt đèn"] || [low containsString:@"làn khẩn cấp"] || [low containsString:@"lan khan cap"] ||
+    // 15 specific QCVN sign categories (NO loose catch-all "chú ý"/"cảnh báo"/"cam do"/"no_" false positives!)
+    if ([low containsString:@"đèn đỏ"] || [low containsString:@"den_do"] ||
+        [low containsString:@"redlight"] || [low containsString:@"red_light"] ||
+        [low containsString:@"vượt đèn"] || [low containsString:@"vuot_den"] ||
+        [low containsString:@"làn khẩn cấp"] || [low containsString:@"lan_khan_cap"] ||
         [low containsString:@"emergency_lane"] || [low containsString:@"emergencylane"] ||
         [low containsString:@"cam_den_do"] || [low containsString:@"camera_red"]) {
         alertCode = @"emergency_camera";
         alertTitle = @"Cam đèn đỏ / Làn khẩn cấp";
-    } else if ([low containsString:@"camera"] || [low containsString:@"bắn tốc độ"] || [low containsString:@"ban_toc_do"] ||
-               [low containsString:@"ban toc do"] || [low containsString:@"phạt nguội"] || [low containsString:@"phat nguoi"] ||
-               [low containsString:@"phat_nguoi"] || [low containsString:@"speedcam"] || [low containsString:@"speed_cam"] ||
-               [low containsString:@"radar"] || [low containsString:@"kiểm soát tốc độ"] || [low containsString:@"kiem soat toc do"] ||
-               [low containsString:@"cam_gt"] || [low containsString:@"traffic_cam"] || [low containsString:@"cam_toc_do"] ||
-               [low containsString:@"cam_phat_nguoi"] || [low containsString:@"police"] || [low containsString:@"giam_sat"]) {
+    } else if ([low containsString:@"camera phạt nguội"] || [low containsString:@"camera giao thông"] ||
+               [low containsString:@"camera tốc độ"] || [low containsString:@"bắn tốc độ"] ||
+               [low containsString:@"ban_toc_do"] || [low containsString:@"phạt nguội"] ||
+               [low containsString:@"phat_nguoi"] || [low containsString:@"speedcam"] ||
+               [low containsString:@"speed_cam"] || [low containsString:@"kiểm soát tốc độ"] ||
+               [low containsString:@"kiem_soat_toc_do"] || [low containsString:@"cam_gt"] ||
+               [low containsString:@"traffic_cam"] || [low containsString:@"cam_toc_do"] ||
+               [low containsString:@"cam_phat_nguoi"] || [low containsString:@"radar_cam"]) {
         alertCode = @"cam_speed";
         alertTitle = @"Camera tốc độ";
-    } else if ([low containsString:@"hết khu dân cư"] || [low containsString:@"het khu dan cu"] ||
-               [low containsString:@"het_khu_dan_cu"] || [low containsString:@"ra khỏi khu dân cư"] ||
-               [low containsString:@"ra khoi khu"] || [low containsString:@"end_residential"] ||
+    } else if ([low containsString:@"hết khu dân cư"] || [low containsString:@"het_khu_dan_cu"] ||
+               [low containsString:@"ra khỏi khu dân cư"] || [low containsString:@"ra_khoi_khu_dan_cu"] ||
+               [low containsString:@"hết khu vực đông dân cư"] || [low containsString:@"end_residential"] ||
                [low containsString:@"out_residential"] || [low containsString:@"exit_urban"] || [low containsString:@"urban_out"]) {
         alertCode = @"urban_area_out";
         alertTitle = @"Hết khu dân cư";
-    } else if ([low containsString:@"khu dân cư"] || [low containsString:@"khu dan cu"] ||
-               [low containsString:@"khu_dan_cu"] || [low containsString:@"đông dân cư"] ||
-               [low containsString:@"dong dan cu"] || [low containsString:@"residential"] ||
-               [low containsString:@"urban_area"] || [low containsString:@"enter_urban"]) {
+    } else if ([low containsString:@"vào khu dân cư"] || [low containsString:@"khu vực đông dân cư"] ||
+               [low containsString:@"khu dân cư"] || [low containsString:@"khu_dan_cu"] ||
+               [low containsString:@"đông dân cư"] || [low containsString:@"dong_dan_cu"] ||
+               [low containsString:@"enter_residential"] || [low containsString:@"urban_area"] || [low containsString:@"enter_urban"]) {
         alertCode = @"urban_area";
         alertTitle = @"Khu dân cư";
-    } else if ([low containsString:@"cấm vượt"] || [low containsString:@"cam vuot"] ||
-               [low containsString:@"cam_vuot"] || [low containsString:@"no_overtak"] || [low containsString:@"noovertak"]) {
+    } else if ([low containsString:@"cấm vượt"] || [low containsString:@"cam_vuot"] ||
+               [low containsString:@"no_overtak"] || [low containsString:@"noovertak"]) {
         alertCode = @"no_overtaking";
         alertTitle = @"Cấm vượt";
-    } else if ([low containsString:@"cấm dừng đỗ"] || [low containsString:@"cam dung do"] ||
-               [low containsString:@"cam_dung_do"] || [low containsString:@"cấm dừng và đỗ"] ||
-               [low containsString:@"cấm dừng xe"] || [low containsString:@"no_stop"]) {
+    } else if ([low containsString:@"cấm dừng đỗ"] || [low containsString:@"cam_dung_do"] ||
+               [low containsString:@"cấm dừng và đỗ"] || [low containsString:@"cấm dừng xe"] ||
+               [low containsString:@"no_stop_park"] || [low containsString:@"no_stopping"]) {
         alertCode = @"no_stop_park";
         alertTitle = @"Cấm dừng đỗ";
-    } else if ([low containsString:@"cấm đỗ"] || [low containsString:@"cam do"] ||
-               [low containsString:@"cam_do"] || [low containsString:@"no_park"]) {
+    } else if ([low containsString:@"cấm đỗ xe"] || [low containsString:@"cấm đỗ"] ||
+               [low containsString:@"cam_do_xe"] || [low containsString:@"no_parking"]) {
         alertCode = @"no_parking";
         alertTitle = @"Cấm đỗ";
-    } else if ([low containsString:@"cấm rẽ trái"] || [low containsString:@"cam re trai"] ||
-               [low containsString:@"cam_re_trai"] || [low containsString:@"no_left"]) {
+    } else if ([low containsString:@"cấm rẽ trái"] || [low containsString:@"cam_re_trai"] ||
+               [low containsString:@"no_left_turn"]) {
         alertCode = @"no_left_turn";
         alertTitle = @"Cấm rẽ trái";
-    } else if ([low containsString:@"cấm rẽ phải"] || [low containsString:@"cam re phai"] ||
-               [low containsString:@"cam_re_phai"] || [low containsString:@"no_right"]) {
+    } else if ([low containsString:@"cấm rẽ phải"] || [low containsString:@"cam_re_phai"] ||
+               [low containsString:@"no_right_turn"]) {
         alertCode = @"no_right_turn";
         alertTitle = @"Cấm rẽ phải";
-    } else if ([low containsString:@"cấm quay đầu"] || [low containsString:@"cam quay dau"] ||
-               [low containsString:@"cam_quay_dau"] || [low containsString:@"no_uturn"] || [low containsString:@"no_u_turn"]) {
+    } else if ([low containsString:@"cấm quay đầu"] || [low containsString:@"cam_quay_dau"] ||
+               [low containsString:@"no_uturn"] || [low containsString:@"no_u_turn"]) {
         alertCode = @"no_uturn";
         alertTitle = @"Cấm quay đầu";
-    } else if ([low containsString:@"cấm đi thẳng"] || [low containsString:@"cam di thang"] ||
-               [low containsString:@"cam_di_thang"] || [low containsString:@"no_straight"]) {
+    } else if ([low containsString:@"cấm đi thẳng"] || [low containsString:@"cam_di_thang"] ||
+               [low containsString:@"no_straight"]) {
         alertCode = @"no_straight";
         alertTitle = @"Cấm đi thẳng";
-    } else if ([low containsString:@"đường sắt"] || [low containsString:@"duong sat"] ||
-               [low containsString:@"duong_sat"] || [low containsString:@"tàu hỏa"] ||
-               [low containsString:@"railway"] || [low containsString:@"railroad"]) {
+    } else if ([low containsString:@"đường sắt"] || [low containsString:@"duong_sat"] ||
+               [low containsString:@"tàu hỏa"] || [low containsString:@"railway_crossing"] ||
+               [low containsString:@"railroad_crossing"]) {
         alertCode = @"railway";
         alertTitle = @"Đường sắt";
-    } else if ([low containsString:@"đường hầm"] || [low containsString:@"duong ham"] ||
-               [low containsString:@"duong_ham"] || [low containsString:@"hầm chui"] ||
-               [low containsString:@"qua hầm"] || [low containsString:@"vào hầm"] || [low containsString:@"tunnel"]) {
+    } else if ([low containsString:@"đường hầm"] || [low containsString:@"duong_ham"] ||
+               [low containsString:@"hầm chui"] || [low containsString:@"qua hầm"] ||
+               [low containsString:@"vào hầm"] || [low containsString:@"sign_tunnel"] || [low containsString:@"warn_tunnel"]) {
         alertCode = @"tunnel";
         alertTitle = @"Hầm";
-    } else if ([low containsString:@"trạm thu phí"] || [low containsString:@"tram thu phi"] ||
-               [low containsString:@"tram_thu_phi"] || [low containsString:@"thu phí"] ||
-               [low containsString:@"thu_phi"] || [low containsString:@"toll"]) {
+    } else if ([low containsString:@"trạm thu phí"] || [low containsString:@"tram_thu_phi"] ||
+               [low containsString:@"thu phí"] || [low containsString:@"toll_station"] || [low containsString:@"toll_booth"]) {
         alertCode = @"toll_station";
         alertTitle = @"Trạm thu phí";
-    } else if ([low containsString:@"trạm xăng"] || [low containsString:@"cây xăng"] ||
-               [low containsString:@"trạm dừng nghỉ"] || [low containsString:@"trạm sạc"] ||
-               [low containsString:@"tiện ích"] || [low containsString:@"rest_area"] || [low containsString:@"gas_station"]) {
+    } else if ([low containsString:@"trạm dừng nghỉ"] || [low containsString:@"trạm xăng"] ||
+               [low containsString:@"trạm sạc"] || [low containsString:@"rest_area"] || [low containsString:@"gas_station"]) {
         alertCode = @"roadside_poi";
         alertTitle = @"Tiện ích ven đường";
-    } else if (parsedLimit > 0 && ([low containsString:@"phía trước"] || [low containsString:@"phia truoc"] ||
-                                   [low containsString:@"sắp đến"] || [low containsString:@"sap den"] ||
-                                   [low containsString:@"tiếp theo"] || [low containsString:@"tiep theo"] ||
-                                   [low containsString:@"chuẩn bị"] || [low containsString:@"ahead"] ||
-                                   [low containsString:@"next_speed"] || [low containsString:@"nextspeed"] ||
-                                   [low containsString:@"upcoming"] || parsedDist >= 50)) {
+    } else if (parsedLimit > 0 && parsedLimit != gHUDLastLimit &&
+               ([low containsString:@"tiếp theo"] || [low containsString:@"tiep_theo"] ||
+                [low containsString:@"phía trước"] || [low containsString:@"sắp đến"] ||
+                [low containsString:@"chuẩn bị"] || [low containsString:@"next_speed"] ||
+                [low containsString:@"nextspeed"] || [low containsString:@"upcoming_speed"])) {
         alertCode = @"next_speed";
         alertTitle = [NSString stringWithFormat:@"%ld", (long)parsedLimit];
         badgeValue = parsedLimit;
-    } else if ([low containsString:@"nguy hiểm"] || [low containsString:@"chú ý"] ||
-               [low containsString:@"cảnh báo"] || [low containsString:@"hazard"]) {
-        alertCode = @"unclassified";
-        alertTitle = @"Cảnh báo";
     }
 
     if (outCode) *outCode = alertCode;
@@ -337,6 +345,16 @@ static NSString *CPSBuildLaneSpecFromArray(NSArray *lanesArr) {
     return parts.count ? [parts componentsJoinedByString:@","] : nil;
 }
 
+static BOOL CPSIsBlacklistedOverlayKey(NSString *kl) {
+    return ([kl containsString:@"address"] || [kl containsString:@"roadcolor"] || [kl containsString:@"roadname"] ||
+            [kl containsString:@"street"] || [kl containsString:@"ward"] || [kl containsString:@"district"] ||
+            [kl containsString:@"province"] || [kl containsString:@"city"] || [kl containsString:@"poi"] ||
+            [kl containsString:@"marker"] || [kl containsString:@"search"] || [kl containsString:@"sql"] ||
+            [kl containsString:@"argument"] || [kl containsString:@"cache"] || [kl containsString:@"url"] ||
+            [kl containsString:@"token"] || [kl containsString:@"uuid"] || [kl containsString:@"color"] ||
+            [kl containsString:@"thermal"] || [kl containsString:@"battery"] || [kl containsString:@"route"]);
+}
+
 static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger depth) {
     if (!obj || depth > 4 || !CPSIsHUDCollectorActiveNow()) return;
 
@@ -353,13 +371,12 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
                 }
             }
         }
-        CPSParseAndEmitTrafficText(str, channel);
-        return;
+        return; // Do NOT feed raw arbitrary strings from structured objects to text classifier
     }
 
     if ([obj isKindOfClass:[NSArray class]]) {
         NSArray *arr = (NSArray *)obj;
-        NSUInteger lim = MIN(arr.count, (NSUInteger)20);
+        NSUInteger lim = MIN(arr.count, (NSUInteger)16);
         for (NSUInteger i = 0; i < lim; i++) {
             CPSInspectStructuredHUDObject(arr[i], channel, depth + 1);
         }
@@ -383,6 +400,7 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
         if (![rawKey isKindOfClass:[NSString class]]) continue;
         NSString *k = (NSString *)rawKey;
         NSString *kl = k.lowercaseString;
+        if (CPSIsBlacklistedOverlayKey(kl)) continue;
         id val = dict[k];
         if (!val || val == [NSNull null]) continue;
 
@@ -393,7 +411,8 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
         if ([val isKindOfClass:[NSArray class]]) {
             if ([kl containsString:@"lane"] && !foundLaneSpec) {
                 foundLaneSpec = CPSBuildLaneSpecFromArray((NSArray *)val);
-            } else {
+            } else if ([kl containsString:@"sign"] || [kl containsString:@"warn"] || [kl containsString:@"alert"] ||
+                       [kl containsString:@"traffic"] || [kl containsString:@"camera"] || [kl containsString:@"speed"]) {
                 [nestedObjects addObject:val];
             }
             continue;
@@ -404,7 +423,6 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
             ? [(NSString *)val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
             : nil;
 
-        // Parse embedded JSON strings inside dictionary fields (very common in Flutter / LiveActivities!)
         if (strVal.length >= 2 && (([strVal hasPrefix:@"{"] && [strVal hasSuffix:@"}"]) ||
                                    ([strVal hasPrefix:@"["] && [strVal hasSuffix:@"]"]))) {
             [nestedObjects addObject:strVal];
@@ -416,7 +434,7 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
         if (isNum) {
             intVal = (NSInteger)llround([val doubleValue]);
             hasInt = YES;
-        } else if (strVal.length > 0 && strVal.length <= 12) {
+        } else if (strVal.length > 0 && strVal.length <= 10) {
             NSCharacterSet *nonDig = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789.,"] invertedSet];
             if ([strVal rangeOfCharacterFromSet:nonDig].location == NSNotFound) {
                 intVal = (NSInteger)llround([[strVal stringByReplacingOccurrencesOfString:@"," withString:@"."] doubleValue]);
@@ -427,33 +445,27 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
         if (([kl containsString:@"next"] || [kl containsString:@"upcoming"] || [kl containsString:@"ahead"]) &&
             ([kl containsString:@"speed"] || [kl containsString:@"limit"] || [kl containsString:@"max"])) {
             NSInteger norm = hasInt ? CPSNormalizeQCVNSpeedLimit(intVal) : CPSExtractQCVNSpeedLimitFromText(strVal);
-            if (norm > 0) foundNextLimit = norm;
-        } else if ([kl containsString:@"limit"] || [kl containsString:@"maxspeed"] || [kl containsString:@"max_speed"] ||
-                   [kl containsString:@"speedlimit"] || [kl containsString:@"speed_limit"] ||
+            if (norm > 0 && norm != gHUDLastLimit) foundNextLimit = norm;
+        } else if ([kl containsString:@"speedlimit"] || [kl containsString:@"speed_limit"] ||
+                   [kl containsString:@"maxspeed"] || [kl containsString:@"max_speed"] ||
                    [kl containsString:@"roadspeed"] || [kl containsString:@"road_speed"] ||
                    [kl containsString:@"tocdo_gioihan"] || [kl containsString:@"speedsign"]) {
             NSInteger norm = hasInt ? CPSNormalizeQCVNSpeedLimit(intVal) : CPSExtractQCVNSpeedLimitFromText(strVal);
             if (norm > 0) foundLimit = norm;
-        } else if (([kl isEqualToString:@"speed"] || [kl containsString:@"currentspeed"] || [kl containsString:@"current_speed"] ||
+        } else if (([kl isEqualToString:@"currentspeed"] || [kl isEqualToString:@"current_speed"] ||
                     [kl containsString:@"speedkmh"] || [kl containsString:@"speed_kmh"] || [kl containsString:@"gpsspeed"]) &&
                    ![kl containsString:@"cam"] && ![kl containsString:@"limit"] && hasInt) {
             if (intVal >= 0 && intVal <= 260) foundSpeed = intVal;
-        } else if ([kl containsString:@"dist"] || [kl containsString:@"remain"] || [kl containsString:@"meter"]) {
-            if (hasInt && intVal >= 10 && intVal <= 5000) {
+        } else if ([kl containsString:@"warndist"] || [kl containsString:@"alertdist"] ||
+                   [kl containsString:@"signdist"] || [kl containsString:@"cameradist"]) {
+            if (hasInt && intVal >= 10 && intVal <= 3000) {
                 foundDist = intVal;
-            } else if (strVal.length) {
-                NSInteger dm = CPSExtractDistanceMetersFromText(strVal);
-                if (dm > 0) foundDist = dm;
             }
-        } else if (strVal.length >= 2 && strVal.length <= 180) {
-            if ([kl containsString:@"alert"] || [kl containsString:@"warn"] || [kl containsString:@"sign"] ||
-                [kl containsString:@"cam"] || [kl containsString:@"icon"] || [kl containsString:@"img"] ||
-                [kl containsString:@"image"] || [kl containsString:@"type"] || [kl containsString:@"code"] ||
-                [kl containsString:@"name"] || [kl containsString:@"title"] || [kl containsString:@"sub"] ||
-                [kl containsString:@"msg"] || [kl containsString:@"message"] || [kl containsString:@"text"] ||
-                [kl containsString:@"voice"] || [kl containsString:@"speech"] || [kl containsString:@"tts"] ||
-                [kl containsString:@"desc"] || [kl containsString:@"label"] || [kl containsString:@"traffic"] ||
-                [kl containsString:@"instruction"] || [kl containsString:@"maneuver"]) {
+        } else if (strVal.length >= 3 && strVal.length <= 160) {
+            // ONLY inspect dedicated traffic warning/sign/alert/voice fields (NEVER generic name/title/text/label/icon!)
+            if ([kl containsString:@"alert"] || [kl containsString:@"warn"] || [kl containsString:@"trafficsign"] ||
+                [kl containsString:@"signcode"] || [kl containsString:@"signtype"] || [kl containsString:@"signname"] ||
+                [kl containsString:@"voice"] || [kl containsString:@"speech"] || [kl containsString:@"tts"]) {
                 [textFragments addObject:strVal];
             }
         }
@@ -462,12 +474,13 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
     if (foundSpeed >= 0 && foundSpeed != gHUDLastSpeed) {
         gHUDLastSpeed = foundSpeed;
         gHUDLastSpeedEmitTS = CACurrentMediaTime();
+        CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
     }
     if (foundLimit > 0 && foundLimit != gHUDLastLimit) {
         gHUDLastLimit = foundLimit;
         CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
     }
-    if (foundNextLimit > 0) {
+    if (foundNextLimit > 0 && foundNextLimit != gHUDLastLimit) {
         NSString *nsTitle = [NSString stringWithFormat:@"%ld", (long)foundNextLimit];
         CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"next_speed", foundDist, nsTitle, foundNextLimit);
     }
@@ -492,66 +505,160 @@ static void CPSInspectStructuredHUDObject(id obj, NSString *channel, NSInteger d
     }
 }
 
-static void CPSScanVisibleTrafficLayers(CALayer *layer, NSInteger depth, NSMutableArray<NSString *> *texts, NSInteger *standaloneLimit) {
-    if (!layer || layer.hidden || layer.opacity < 0.05f || depth > 8 || texts.count > 16) return;
-    if ([layer isKindOfClass:[CATextLayer class]]) {
-        id s = ((CATextLayer *)layer).string;
-        NSString *t = [s isKindOfClass:[NSAttributedString class]] ? ((NSAttributedString *)s).string : ([s isKindOfClass:[NSString class]] ? (NSString *)s : nil);
-        t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (t.length >= 2 && t.length <= 64) {
-            if (*standaloneLimit == 0 && t.length <= 3) {
-                NSInteger n = CPSNormalizeQCVNSpeedLimit([t integerValue]);
-                if (n > 0 && [[NSString stringWithFormat:@"%ld", (long)n] isEqualToString:t]) {
-                    *standaloneLimit = n;
-                }
+// Authoritative Vietmap LIVE sendCameraInformation JSON parser:
+// Example (no camera): [{"cameraDistance":100000,"cameraType":0,"cameraSpeed":80},{"cameraDistance":900,"cameraType":0,"cameraSpeed":80}]
+// Example (real camera): [{"cameraDistance":385,"cameraType":1,"cameraSpeed":80},{"cameraDistance":900,"cameraType":0,"cameraSpeed":80}]
+static void CPSHandleVietmapCameraInformation(id args) {
+    if (!args || !CPSIsHUDCollectorActiveNow()) return;
+
+    id parsed = args;
+    if ([args isKindOfClass:[NSString class]]) {
+        NSData *jd = [(NSString *)args dataUsingEncoding:NSUTF8StringEncoding];
+        if (!jd) return;
+        parsed = [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil];
+    }
+    NSArray *items = nil;
+    if ([parsed isKindOfClass:[NSArray class]]) {
+        items = (NSArray *)parsed;
+    } else if ([parsed isKindOfClass:[NSDictionary class]]) {
+        items = @[parsed];
+    } else {
+        return;
+    }
+
+    NSInteger currentRoadLimit = 0;
+    NSInteger bestCamType = 0;
+    NSInteger bestCamDist = NSIntegerMax;
+    NSInteger nextSpeedVal = 0;
+    NSInteger nextSpeedDist = NSIntegerMax;
+
+    for (NSUInteger i = 0; i < items.count; i++) {
+        id entry = items[i];
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *d = (NSDictionary *)entry;
+
+        NSInteger camType = [d[@"cameraType"] respondsToSelector:@selector(integerValue)] ? [d[@"cameraType"] integerValue] : 0;
+        NSInteger camDist = [d[@"cameraDistance"] respondsToSelector:@selector(integerValue)] ? [d[@"cameraDistance"] integerValue] : 100000;
+        NSInteger camSpd  = [d[@"cameraSpeed"] respondsToSelector:@selector(integerValue)] ? CPSNormalizeQCVNSpeedLimit([d[@"cameraSpeed"] integerValue]) : 0;
+
+        // Current road speed limit comes from slot 0 (or the baseline >=50km sentinel)
+        if (camSpd > 0 && (i == 0 || (camType == 0 && camDist >= 50000))) {
+            currentRoadLimit = camSpd;
+        }
+
+        // Real upcoming camera ONLY when cameraType > 0 AND realistic road distance (5m .. 2500m)
+        if (camType > 0 && camDist >= 5 && camDist <= 2500) {
+            if (camDist < bestCamDist) {
+                bestCamDist = camDist;
+                bestCamType = camType;
             }
-            [texts addObject:t];
         }
     }
-    for (CALayer *sub in layer.sublayers) {
-        CPSScanVisibleTrafficLayers(sub, depth + 1, texts, standaloneLimit);
+
+    if (currentRoadLimit > 0 && currentRoadLimit != gHUDLastLimit) {
+        gHUDLastLimit = currentRoadLimit;
+        CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+    }
+
+    // Second pass: check slot 1+ for a DIFFERENT upcoming speed limit (never echo currentRoadLimit!)
+    for (NSUInteger i = 1; i < items.count; i++) {
+        id entry = items[i];
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *d = (NSDictionary *)entry;
+        NSInteger camType = [d[@"cameraType"] respondsToSelector:@selector(integerValue)] ? [d[@"cameraType"] integerValue] : 0;
+        NSInteger camDist = [d[@"cameraDistance"] respondsToSelector:@selector(integerValue)] ? [d[@"cameraDistance"] integerValue] : 100000;
+        NSInteger camSpd  = [d[@"cameraSpeed"] respondsToSelector:@selector(integerValue)] ? CPSNormalizeQCVNSpeedLimit([d[@"cameraSpeed"] integerValue]) : 0;
+
+        if (camType == 0 && camSpd > 0 && gHUDLastLimit > 0 && camSpd != gHUDLastLimit &&
+            camDist >= 10 && camDist <= 1500 && camDist < nextSpeedDist) {
+            nextSpeedVal = camSpd;
+            nextSpeedDist = camDist;
+        }
+    }
+
+    NSTimeInterval now = CACurrentMediaTime();
+
+    if (bestCamType > 0 && bestCamDist <= 2500) {
+        NSString *code = (bestCamType == 2 || bestCamType == 3) ? @"emergency_camera" : @"cam_speed";
+        NSString *title = (bestCamType == 2 || bestCamType == 3) ? @"Cam đèn đỏ / Làn khẩn cấp" : @"Camera tốc độ";
+        BOOL changed = (![code isEqualToString:gHUDLastVMCamCode] ||
+                        labs(bestCamDist - gHUDLastVMCamDist) >= 5 ||
+                        (now - gHUDLastVMCamEmitTS) >= 1.5);
+        if (changed) {
+            gHUDLastVMCamCode = code;
+            gHUDLastVMCamDist = bestCamDist;
+            gHUDLastVMCamEmitTS = now;
+            gVMHadActiveCam = YES;
+            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, code, bestCamDist, title, 0);
+        }
+    } else if (gVMHadActiveCam) {
+        // Car has passed the camera -> immediately clear camera sign from HUD pill
+        gVMHadActiveCam = NO;
+        gHUDLastVMCamCode = nil;
+        gHUDLastVMCamDist = -1;
+        CPSEmitHUDClear(@"cam_speed");
+        CPSEmitHUDClear(@"emergency_camera");
+    }
+
+    if (nextSpeedVal > 0 && nextSpeedDist <= 1500) {
+        NSString *sig = [NSString stringWithFormat:@"VM_NEXT|%ld|%ld", (long)nextSpeedVal, (long)(nextSpeedDist / 10)];
+        if (CPSHUDAllowEventKey(sig, 1.5)) {
+            gVMHadActiveNextSpeed = YES;
+            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"next_speed", nextSpeedDist,
+                             [NSString stringWithFormat:@"%ld", (long)nextSpeedVal], nextSpeedVal);
+        }
+    } else if (gVMHadActiveNextSpeed) {
+        gVMHadActiveNextSpeed = NO;
+        CPSEmitHUDClear(@"next_speed");
     }
 }
 
-static void CPSScanVisibleTrafficLabels(UIView *v, NSInteger depth, NSMutableArray<NSString *> *texts, NSInteger *standaloneLimit) {
-    if (!v || v.hidden || v.alpha < 0.05 || depth > 10 || texts.count > 16) return;
-    if ([v isKindOfClass:[UILabel class]]) {
-        NSString *t = [((UILabel *)v).text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (t.length >= 2 && t.length <= 80) {
-            CGRect f = v.bounds;
-            if (*standaloneLimit == 0 && t.length <= 3 && f.size.width >= 18.0 && f.size.width <= 84.0 &&
-                f.size.height >= 18.0 && f.size.height <= 84.0) {
-                NSInteger n = CPSNormalizeQCVNSpeedLimit([t integerValue]);
-                if (n > 0 && [[NSString stringWithFormat:@"%ld", (long)n] isEqualToString:t]) {
-                    *standaloneLimit = n;
+static void CPSHandleVietmapOverlayData(id args) {
+    if (!args || !CPSIsHUDCollectorActiveNow()) return;
+
+    // In diagnostic mode, periodically dump ONLY top-level keys of updateMapOverlayData (skipping noisy addressModelView)
+    if (gHUDDebugLog && CPSHUDAllowEventKey(@"VM_OV_KEYS", 20.0)) {
+        NSDictionary *sampleDict = nil;
+        if ([args isKindOfClass:[NSArray class]] && [(NSArray *)args count] > 0 && [[(NSArray *)args firstObject] isKindOfClass:[NSDictionary class]]) {
+            sampleDict = [(NSArray *)args firstObject];
+        } else if ([args isKindOfClass:[NSDictionary class]]) {
+            sampleDict = (NSDictionary *)args;
+        }
+        if (sampleDict) {
+            NSMutableArray<NSString *> *summaryParts = [NSMutableArray array];
+            for (id k in sampleDict) {
+                NSString *ks = [k description];
+                if ([ks.lowercaseString containsString:@"address"]) continue;
+                id v = sampleDict[k];
+                if (!v || v == [NSNull null]) {
+                    [summaryParts addObject:[NSString stringWithFormat:@"%@=null", ks]];
+                } else if ([v isKindOfClass:[NSArray class]]) {
+                    [summaryParts addObject:[NSString stringWithFormat:@"%@[%lu]", ks, (unsigned long)[(NSArray *)v count]]];
+                } else if ([v isKindOfClass:[NSDictionary class]]) {
+                    [summaryParts addObject:[NSString stringWithFormat:@"%@{%@}", ks, [[(NSDictionary *)v allKeys] componentsJoinedByString:@","]]];
+                } else {
+                    NSString *vs = [[v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                    if (vs.length > 32) vs = [vs substringToIndex:32];
+                    [summaryParts addObject:[NSString stringWithFormat:@"%@=%@", ks, vs]];
                 }
             }
-            NSString *low = t.lowercaseString;
-            if ([low containsString:@"camera"] || [low containsString:@"phạt nguội"] ||
-                [low containsString:@"đèn đỏ"] || [low containsString:@"dân cư"] ||
-                [low containsString:@"cấm "] || [low containsString:@"thu phí"] ||
-                [low containsString:@"đường sắt"] || [low containsString:@"hầm"] ||
-                [low containsString:@"khẩn cấp"] || [low containsString:@"tốc độ"] ||
-                [low containsString:@"m"] || [low containsString:@"km"]) {
-                [texts addObject:t];
-            }
-        }
-    } else if ([v isKindOfClass:[UIImageView class]]) {
-        NSString *aid = v.accessibilityIdentifier ?: v.accessibilityLabel;
-        if (aid.length >= 3 && aid.length <= 64) {
-            [texts addObject:aid];
+            CPSLog(@"HUD_RAW", @"[%@][VM_OVERLAY_KEYS] %@", gMyBundleID, [summaryParts componentsJoinedByString:@" | "]);
         }
     }
-    for (UIView *sub in v.subviews) {
-        CPSScanVisibleTrafficLabels(sub, depth + 1, texts, standaloneLimit);
-    }
+
+    CPSInspectStructuredHUDObject(args, @"VM_OV", 0);
 }
 
 static void CPSPollHUDTelemetryTick(void) {
     if (!CPSIsHUDCollectorActiveNow()) return;
     CPSEnsureClientTables();
 
-    // Channel 1: Live GPS speed from this nav app's own CLLocationManager (0 extra GPS power!)
+    // Live GPS speed fallback from CLLocationManager ONLY if Flutter updateCurrentSpeed hasn't reported in >3.5s
+    NSTimeInterval now = CACurrentMediaTime();
+    if ((now - gHUDLastFlutterSpeedTS) < 3.5) {
+        return;
+    }
+
     CLLocation *bestLoc = nil;
     for (CLLocationManager *lm in gTrackedLocManagers) {
         CLLocation *loc = lm.location;
@@ -560,7 +667,6 @@ static void CPSPollHUDTelemetryTick(void) {
             bestLoc = loc;
         }
     }
-    NSTimeInterval now = CACurrentMediaTime();
     if (bestLoc && fabs([bestLoc.timestamp timeIntervalSinceNow]) < 10.0) {
         double rawSpd = bestLoc.speed;
         NSInteger kmh = (rawSpd >= 0.0) ? (NSInteger)llround(rawSpd * 3.6) : 0;
@@ -571,42 +677,12 @@ static void CPSPollHUDTelemetryTick(void) {
             CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
         }
     }
-
-    // Channel 4: Scan BOTH CPTemplateApplicationScene.carWindow AND UIWindowScene.windows every 2nd tick (~1.8s)
-    static int sScanCounter = 0;
-    sScanCounter++;
-    if ((sScanCounter % 2) == 0) {
-        NSMutableArray<NSString *> *texts = [NSMutableArray array];
-        NSInteger foundLimit = 0;
-        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            UIWindow *carWin = CPSSafeInvoke(sc, @"carWindow");
-            if ([carWin isKindOfClass:[UIWindow class]] && !carWin.hidden) {
-                CPSScanVisibleTrafficLabels(carWin, 0, texts, &foundLimit);
-                CPSScanVisibleTrafficLayers(carWin.layer, 0, texts, &foundLimit);
-            }
-            if ([sc isKindOfClass:[UIWindowScene class]]) {
-                for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                    if (w.hidden) continue;
-                    NSString *wcls = NSStringFromClass([w class]);
-                    if ([wcls containsString:@"TextEffects"] || [wcls containsString:@"RemoteKeyboard"]) continue;
-                    CPSScanVisibleTrafficLabels(w, 0, texts, &foundLimit);
-                }
-            }
-        }
-        if (foundLimit > 0 && foundLimit != gHUDLastLimit) {
-            gHUDLastLimit = foundLimit;
-            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
-        }
-        if (texts.count > 0) {
-            CPSParseAndEmitTrafficText([texts componentsJoinedByString:@" "], @"UI/CarWin");
-        }
-    }
 }
 
 static void CPSSyncHUDCollectorTimer(void) {
     if (CPSIsHUDCollectorActiveNow()) {
         if (!gHUDTelemetryTimer) {
-            gHUDTelemetryTimer = [NSTimer scheduledTimerWithTimeInterval:0.9 repeats:YES block:^(__unused NSTimer *t) {
+            gHUDTelemetryTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
                 CPSPollHUDTelemetryTick();
             }];
         }
@@ -616,7 +692,7 @@ static void CPSSyncHUDCollectorTimer(void) {
     }
 }
 
-// Channel 2a: Dynamic CarPlay.framework hooks (CPMapTemplate & CPNavigationSession — zero hard-link!)
+// Channel 2a: Dynamic CarPlay.framework hooks (CPMapTemplate navigation alert banners ONLY — zero noisy maneuver/road scraping)
 typedef void (*CPSCPShowAlertIMP)(id, SEL, id, BOOL);
 static CPSCPShowAlertIMP gOrigCPShowAlert = NULL;
 
@@ -634,30 +710,7 @@ static void CPSHookedCPShowAlert(id self, SEL _cmd, id alertObj, BOOL animated) 
     if (gOrigCPShowAlert) gOrigCPShowAlert(self, _cmd, alertObj, animated);
 }
 
-typedef void (*CPSCPSetManeuversIMP)(id, SEL, id);
-static CPSCPSetManeuversIMP gOrigCPSetManeuvers = NULL;
-
-static void CPSHookedCPSetManeuvers(id self, SEL _cmd, id maneuvers) {
-    if (CPSIsHUDCollectorActiveNow() && [maneuvers isKindOfClass:[NSArray class]] && [(NSArray *)maneuvers count] > 0) {
-        id m = [(NSArray *)maneuvers firstObject];
-        NSMutableArray<NSString *> *parts = [NSMutableArray array];
-        NSArray *inst = CPSSafeInvoke(m, @"instructionVariants");
-        if ([inst isKindOfClass:[NSArray class]] && inst.count) [parts addObject:[inst.firstObject description]];
-        NSArray *attrInst = CPSSafeInvoke(m, @"attributedInstructionVariants");
-        if ([attrInst isKindOfClass:[NSArray class]] && attrInst.count && [attrInst.firstObject respondsToSelector:@selector(string)]) {
-            [parts addObject:[attrInst.firstObject string]];
-        }
-        id est = CPSSafeInvoke(m, @"initialTravelEstimates");
-        id distObj = CPSSafeInvoke(est, @"distanceRemaining");
-        if (distObj) [parts addObject:[distObj description]];
-        if (parts.count) {
-            CPSParseAndEmitTrafficText([parts componentsJoinedByString:@" "], @"CPManeuver");
-        }
-    }
-    if (gOrigCPSetManeuvers) gOrigCPSetManeuvers(self, _cmd, maneuvers);
-}
-
-// Channel 2b: Dynamic Flutter MethodChannel / StandardMethodCodec / JSONMethodCodec hooks (Vietmap LIVE / Flutter nav apps!)
+// Channel 2b: Dynamic Flutter MethodChannel / StandardMethodCodec / JSONMethodCodec hooks (Vietmap LIVE / GOFA Flutter!)
 static __thread BOOL tInFlutterHook = NO;
 
 static BOOL CPSIsIgnoredFlutterMethod(NSString *method) {
@@ -666,7 +719,14 @@ static BOOL CPSIsIgnoredFlutterMethod(NSString *method) {
         [method hasPrefix:@"SystemNavigator"] || [method hasPrefix:@"HapticFeedback"] ||
         [method hasPrefix:@"MouseCursor"] || [method hasPrefix:@"Clipboard"] ||
         [method hasPrefix:@"PlatformViews"] || [method hasPrefix:@"Accessibility"] ||
-        [method isEqualToString:@"listen"] || [method isEqualToString:@"cancel"]) {
+        [method isEqualToString:@"listen"] || [method isEqualToString:@"cancel"] ||
+        [method isEqualToString:@"sentHeart"] || [method isEqualToString:@"unKnowData"] ||
+        [method isEqualToString:@"getFreeDiskSpace"] || [method isEqualToString:@"layoutUpdated"] ||
+        [method isEqualToString:@"layoutDashboardUpdated"] || [method isEqualToString:@"onThermalStatusChanged"] ||
+        [method isEqualToString:@"cancelNotification"] || [method isEqualToString:@"update"] ||
+        [method isEqualToString:@"insert"] || [method isEqualToString:@"query"] ||
+        [method isEqualToString:@"delete"] || [method isEqualToString:@"execute"] ||
+        [method isEqualToString:@"batch"] || [method isEqualToString:@"logEvent"]) {
         return YES;
     }
     return NO;
@@ -677,13 +737,57 @@ static void CPSInspectFlutterCall(NSString *method, id args, NSString *chTag) {
     if (CPSIsIgnoredFlutterMethod(method)) return;
     tInFlutterHook = YES;
     @try {
-        if (gHUDDebugLog) {
-            NSString *argDesc = args ? [args description] : @"";
-            NSString *cleanArg = [argDesc stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-            CPSHUDDebugLogThrottled(chTag, method, [NSString stringWithFormat:@"%@(%@)", method, cleanArg]);
+        // 1. Authoritative Vietmap LIVE current speed
+        if ([method isEqualToString:@"updateCurrentSpeed"]) {
+            NSInteger spd = -1;
+            if ([args isKindOfClass:[NSNumber class]]) {
+                spd = (NSInteger)llround([args doubleValue]);
+            } else if ([args isKindOfClass:[NSString class]] && [(NSString *)args length] > 0) {
+                spd = (NSInteger)llround([(NSString *)args doubleValue]);
+            }
+            if (spd >= 0 && spd <= 260) {
+                NSTimeInterval now = CACurrentMediaTime();
+                gHUDLastFlutterSpeedTS = now;
+                if (spd != gHUDLastSpeed || (now - gHUDLastSpeedEmitTS) >= 3.0) {
+                    gHUDLastSpeed = spd;
+                    gHUDLastSpeedEmitTS = now;
+                    CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+                }
+            }
+            tInFlutterHook = NO;
+            return;
         }
-        CPSParseAndEmitTrafficText(method, chTag);
-        if (args) {
+
+        // 2. Authoritative Vietmap LIVE camera & speed-limit JSON feed
+        if ([method isEqualToString:@"sendCameraInformation"]) {
+            if (gHUDDebugLog && args) {
+                NSString *argDesc = [[args description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                CPSHUDDebugLogThrottled(chTag, method, [NSString stringWithFormat:@"%@(%@)", method, argDesc]);
+            }
+            CPSHandleVietmapCameraInformation(args);
+            tInFlutterHook = NO;
+            return;
+        }
+
+        // 3. Authoritative Vietmap LIVE map overlay data (with address/street blacklist!)
+        if ([method isEqualToString:@"updateMapOverlayData"]) {
+            CPSHandleVietmapOverlayData(args);
+            tInFlutterHook = NO;
+            return;
+        }
+
+        // 4. Other Flutter methods: ONLY inspect structured args if method name explicitly relates to traffic/HUD/signs
+        NSString *ml = method.lowercaseString;
+        BOOL isTrafficMethod = ([ml containsString:@"speed"] || [ml containsString:@"limit"] ||
+                                [ml containsString:@"sign"] || [ml containsString:@"warn"] ||
+                                [ml containsString:@"alert"] || [ml containsString:@"traffic"] ||
+                                [ml containsString:@"lane"] || [ml containsString:@"hud"] ||
+                                [ml containsString:@"radar"] || [ml containsString:@"camera"]);
+        if (isTrafficMethod && args) {
+            if (gHUDDebugLog) {
+                NSString *argDesc = [[args description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                CPSHUDDebugLogThrottled(chTag, method, [NSString stringWithFormat:@"%@(%@)", method, argDesc]);
+            }
             CPSInspectStructuredHUDObject(args, chTag, 0);
         }
     } @catch (__unused NSException *e) {}
@@ -743,7 +847,7 @@ static void CPSHookedFlutterInvoke3(id self, SEL _cmd, id method, id args, id re
     if (gOrigFlutterInvoke3) gOrigFlutterInvoke3(self, _cmd, method, args, result);
 }
 
-// Channel 3: Dynamic NSUserDefaults hook (App Group Live Activities / Widgets in Vietmap LIVE!)
+// Channel 3: Strict NSUserDefaults hook (ONLY dedicated speedLimit/trafficSign/HUD keys — skip latestLocation!)
 static __thread BOOL tInUDHook = NO;
 typedef void (*CPSUDSetObjIMP)(id, SEL, id, id);
 static CPSUDSetObjIMP gOrigUDSetObject = NULL;
@@ -753,18 +857,18 @@ static void CPSHookedUDSetObject(id self, SEL _cmd, id value, id key) {
     if (!CPSIsHUDCollectorActiveNow() || tInUDHook || ![key isKindOfClass:[NSString class]] || !value) return;
 
     NSString *k = (NSString *)key;
-    if ([k hasPrefix:@"NS"] || [k hasPrefix:@"Apple"] || [k hasPrefix:@"WebKit"] ||
+    NSString *kl = k.lowercaseString;
+    if ([kl containsString:@"location"] || [kl containsString:@"coord"] || [kl containsString:@"token"] ||
+        [k hasPrefix:@"NS"] || [k hasPrefix:@"Apple"] || [k hasPrefix:@"WebKit"] ||
         [k hasPrefix:@"com.apple"] || [k hasPrefix:@"FIR"] || [k hasPrefix:@"GUL"] || [k hasPrefix:@"APM"]) {
         return;
     }
 
-    NSString *kl = k.lowercaseString;
-    BOOL relevantKey = ([kl containsString:@"speed"] || [kl containsString:@"limit"] || [kl containsString:@"alert"] ||
-                        [kl containsString:@"warn"] || [kl containsString:@"sign"] || [kl containsString:@"cam"] ||
-                        [kl containsString:@"live"] || [kl containsString:@"hud"] || [kl containsString:@"nav"] ||
-                        [kl containsString:@"lane"] || [kl containsString:@"vietmap"] || [kl containsString:@"gofa"] ||
-                        [kl containsString:@"widget"] || [kl containsString:@"activity"] || [kl containsString:@"traffic"]);
-    if (!relevantKey && ![value isKindOfClass:[NSDictionary class]]) return;
+    BOOL relevantKey = ([kl containsString:@"speedlimit"] || [kl containsString:@"speed_limit"] ||
+                        [kl containsString:@"trafficsign"] || [kl containsString:@"traffic_sign"] ||
+                        [kl containsString:@"warningsign"] || [kl containsString:@"warning_sign"] ||
+                        [kl containsString:@"hudalert"] || [kl containsString:@"laneguidance"]);
+    if (!relevantKey) return;
 
     tInUDHook = YES;
     @try {
@@ -772,7 +876,7 @@ static void CPSHookedUDSetObject(id self, SEL _cmd, id value, id key) {
             NSString *vd = [[value description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
             CPSHUDDebugLogThrottled(@"UD", k, [NSString stringWithFormat:@"%@=%@", k, vd]);
         }
-        if ([value isKindOfClass:[NSDictionary class]] || [value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSString class]]) {
+        if ([value isKindOfClass:[NSDictionary class]] || [value isKindOfClass:[NSArray class]]) {
             CPSInspectStructuredHUDObject(value, @"UD", 0);
         } else if ([value isKindOfClass:[NSNumber class]]) {
             CPSInspectStructuredHUDObject(@{k: value}, @"UD", 0);
@@ -781,53 +885,10 @@ static void CPSHookedUDSetObject(id self, SEL _cmd, id value, id key) {
     tInUDHook = NO;
 }
 
-// Channel 7: Dynamic UIImage +imageNamed: hook (ONLY in HUD candidate apps — captures QCVN traffic sign icons!)
-static __thread BOOL tInImgHook = NO;
-typedef UIImage *(*CPSImgNamed1IMP)(id, SEL, id);
-static CPSImgNamed1IMP gOrigImgNamed1 = NULL;
-typedef UIImage *(*CPSImgNamed3IMP)(id, SEL, id, id, id);
-static CPSImgNamed3IMP gOrigImgNamed3 = NULL;
-
-static void CPSInspectTrafficImageName(NSString *name) {
-    if (!CPSIsHUDCollectorActiveNow() || tInImgHook || name.length < 3 || name.length > 96) return;
-    NSString *low = name.lowercaseString;
-    BOOL interesting = ([low containsString:@"speed"] || [low containsString:@"limit"] ||
-                        [low containsString:@"cam"] || [low containsString:@"sign"] ||
-                        [low containsString:@"qcvn"] || [low containsString:@"warn"] ||
-                        [low containsString:@"alert"] || [low containsString:@"dan_cu"] ||
-                        [low containsString:@"urban"] || [low containsString:@"residential"] ||
-                        [low containsString:@"toll"] || [low containsString:@"thu_phi"] ||
-                        [low containsString:@"rail"] || [low containsString:@"tunnel"] ||
-                        [low containsString:@"overtak"] || [low containsString:@"no_"] ||
-                        [low containsString:@"bien_"] || [low containsString:@"toc_do"]);
-    if (!interesting) return;
-    if (!CPSHUDAllowEventKey([@"IMG|" stringByAppendingString:low], 2.5)) return;
-
-    tInImgHook = YES;
-    @try {
-        CPSParseAndEmitTrafficText(name, @"IMG");
-    } @catch (__unused NSException *e) {}
-    tInImgHook = NO;
-}
-
-static UIImage *CPSHookedImgNamed1(id self, SEL _cmd, id name) {
-    if ([name isKindOfClass:[NSString class]]) {
-        CPSInspectTrafficImageName((NSString *)name);
-    }
-    return gOrigImgNamed1 ? gOrigImgNamed1(self, _cmd, name) : nil;
-}
-
-static UIImage *CPSHookedImgNamed3(id self, SEL _cmd, id name, id bundle, id traits) {
-    if ([name isKindOfClass:[NSString class]]) {
-        CPSInspectTrafficImageName((NSString *)name);
-    }
-    return gOrigImgNamed3 ? gOrigImgNamed3(self, _cmd, name, bundle, traits) : nil;
-}
-
 static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
     if (!gIsHUDCandidate) return;
 
-    // CarPlay.framework
+    // CarPlay.framework (navigation alert banners ONLY)
     if (!gOrigCPShowAlert) {
         Class mapTplCls = objc_getClass("CPMapTemplate");
         if (mapTplCls) {
@@ -835,15 +896,8 @@ static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
             if (m) gOrigCPShowAlert = (CPSCPShowAlertIMP)method_setImplementation(m, (IMP)CPSHookedCPShowAlert);
         }
     }
-    if (!gOrigCPSetManeuvers) {
-        Class navSessCls = objc_getClass("CPNavigationSession");
-        if (navSessCls) {
-            Method m = class_getInstanceMethod(navSessCls, NSSelectorFromString(@"setUpcomingManeuvers:"));
-            if (m) gOrigCPSetManeuvers = (CPSCPSetManeuversIMP)method_setImplementation(m, (IMP)CPSHookedCPSetManeuvers);
-        }
-    }
 
-    // Flutter SDK bridge (Vietmap LIVE / Flutter navigation apps — zero hard-link!)
+    // Flutter SDK bridge (Vietmap LIVE / GOFA Flutter navigation apps — zero hard-link!)
     Class stdCodec = objc_getClass("FlutterStandardMethodCodec");
     if (stdCodec) {
         if (!gOrigStdDecodeCall) {
@@ -874,20 +928,10 @@ static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
         }
     }
 
-    // App Group NSUserDefaults (Live Activities / Widget updates)
+    // Strict App Group NSUserDefaults hook
     if (!gOrigUDSetObject) {
         Method mUD = class_getInstanceMethod([NSUserDefaults class], @selector(setObject:forKey:));
         if (mUD) gOrigUDSetObject = (CPSUDSetObjIMP)method_setImplementation(mUD, (IMP)CPSHookedUDSetObject);
-    }
-
-    // Traffic sign UIImage asset names
-    if (!gOrigImgNamed1) {
-        Method mI1 = class_getClassMethod([UIImage class], @selector(imageNamed:));
-        if (mI1) gOrigImgNamed1 = (CPSImgNamed1IMP)method_setImplementation(mI1, (IMP)CPSHookedImgNamed1);
-    }
-    if (!gOrigImgNamed3) {
-        Method mI3 = class_getClassMethod([UIImage class], @selector(imageNamed:inBundle:compatibleWithTraitCollection:));
-        if (mI3) gOrigImgNamed3 = (CPSImgNamed3IMP)method_setImplementation(mI3, (IMP)CPSHookedImgNamed3);
     }
 }
 
@@ -1829,41 +1873,12 @@ static __thread BOOL tInScreenTraitHook = NO;
 
 %hook AVAudioPlayer
 
-- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError **)outError {
-    if (CPSIsHUDCollectorActiveNow() && url.lastPathComponent.length) {
-        CPSParseAndEmitTrafficText(url.lastPathComponent, @"AudioInit");
-    }
-    return %orig;
-}
-
 - (BOOL)play {
     if (CPSIsHUDCollectorActiveNow()) {
         NSString *fname = self.url.lastPathComponent;
         if (fname.length) {
             CPSParseAndEmitTrafficText(fname, @"AudioClip");
         }
-    }
-    return %orig;
-}
-
-%end
-
-%hook AVPlayerItem
-
-- (instancetype)initWithURL:(NSURL *)URL {
-    if (CPSIsHUDCollectorActiveNow() && URL.lastPathComponent.length) {
-        CPSParseAndEmitTrafficText(URL.lastPathComponent, @"PlayerItem");
-    }
-    return %orig;
-}
-
-%end
-
-%hook AVAudioFile
-
-- (instancetype)initForReading:(NSURL *)fileURL error:(NSError **)outError {
-    if (CPSIsHUDCollectorActiveNow() && fileURL.lastPathComponent.length) {
-        CPSParseAndEmitTrafficText(fileURL.lastPathComponent, @"AudioFile");
     }
     return %orig;
 }

@@ -248,6 +248,17 @@ static CGRect CPSParseRectString(NSString *s) {
         });
         return;
     }
+
+    if ([cmd isEqualToString:@"HUD_CLEAR"] && parts.count >= 3) {
+        NSString *bid = parts[1];
+        NSString *code = parts[2];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDClearAlertCode:fromBundleID:)]) {
+                [self.delegate ipcBridgeDidReceiveHUDClearAlertCode:code fromBundleID:bid];
+            }
+        });
+        return;
+    }
 }
 
 - (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID {

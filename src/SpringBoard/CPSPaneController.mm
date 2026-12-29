@@ -156,6 +156,7 @@
                                               !self.sceneHost.cinemaFullscreen &&
                                               [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
         self.sceneHost.dualSplitPane = self.dualSplitMode;
+        self.sceneHost.deferSceneMutation = self.liveDragPreview;
         [self.sceneHost updateLayoutForTargetFrame:self.contentContainer.bounds
                                        orientation:self.orientation
                                          zoomScale:self.zoomScale
@@ -204,10 +205,15 @@
 }
 
 - (void)teardown {
+    [self teardownKeepingForeground:NO];
+}
+
+- (void)teardownKeepingForeground:(BOOL)keepForeground {
     if (self.sceneHost) {
-        [self.sceneHost invalidateAndRestoreToPhone:YES];
+        [self.sceneHost invalidateAndRestoreToPhone:!keepForeground];
         self.sceneHost = nil;
     }
+    self.liveDragPreview = NO;
     self.headerHidden = NO;
     self.bundleIdentifier = nil;
     self.displayName = nil;

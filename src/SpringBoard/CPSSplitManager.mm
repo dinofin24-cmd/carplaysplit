@@ -21,6 +21,7 @@
 @property (nonatomic, assign) CPSLayoutMode savedModeBeforeHome;
 @property (nonatomic, assign) BOOL debugSimulatorActive; // Runtime-only: ONLY toggled ON by the explicit Simulator button
 @property (nonatomic, assign) BOOL lastYTiPadDarwinState;
+@property (nonatomic, assign) BOOL gpuWasUnblankedByUs;
 @end
 
 @implementation CPSSplitManager
@@ -134,7 +135,10 @@ static float (*CPSGetBacklightFn(void))(void) {
     notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &_blankScreenToken, dispatch_get_main_queue(), ^(int tok) {
         uint64_t blanked = 0;
         notify_get_state(tok, &blanked);
-        if (blanked != 1) return;
+        if (blanked != 1) {
+            weakSelf.gpuWasUnblankedByUs = NO;
+            return;
+        }
         if (![weakSelf shouldKeepGPUUnblankedWhileLocked]) return;
 
         // Wait 1.2s until physical OLED pixels are completely OFF (backlightFactor < 0.05)
@@ -146,6 +150,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             float bl = getBL ? getBL() : 0.0f;
             if (setBlanked && bl < 0.05f) {
                 setBlanked(0);
+                weakSelf.gpuWasUnblankedByUs = YES;
                 CPSLog(@"OLED", @"Unblanked background GPU pipeline while OLED backlight stays OFF (factor=%.2f)", bl);
             }
         });
@@ -153,7 +158,8 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)reblankGPUIfLockedAndIdle {
-    if ([self shouldKeepGPUUnblankedWhileLocked]) return;
+    if (!self.gpuWasUnblankedByUs || [self shouldKeepGPUUnblankedWhileLocked]) return;
+    self.gpuWasUnblankedByUs = NO;
     void (*setBlanked)(int) = CPSSetBlankedFn();
     float (*getBL)(void) = CPSGetBacklightFn();
     if (!setBlanked) return;
@@ -279,6 +285,13 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)handleCarPlayConnectionChanged {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleCarPlayConnectionChanged];
+        });
+        return;
+    }
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     if (!prefs.enabled) {
         [self syncYouTubeIPadDarwinStateWithActiveSession:NO];
@@ -375,6 +388,13 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)handleMemoryWarning {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleMemoryWarning];
+        });
+        return;
+    }
     CPSLog(@"POWER", @"SpringBoard received low-memory warning — purging caches & idle background maps");
     [self.rootWindow.trafficHUDView clearSignImageCache];
     [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:@"LOW_MEM"];
@@ -565,8 +585,8 @@ static float (*CPSGetBacklightFn(void))(void) {
     NSString *rName = [window.rightPane.displayName copy];
     if (!lID.length && !rID.length) return;
 
-    [window.leftPane teardown];
-    [window.rightPane teardown];
+    [window.leftPane teardownKeepingForeground:YES];
+    [window.rightPane teardownKeepingForeground:YES];
 
     self.splitCollapsedToHome = NO;
     window.layoutMode = CPSLayoutModeDualSplit;
@@ -791,8 +811,8 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self rebuildHostedSetAndSync];
             CPSLog(@"LAYOUT", @"Top menu -> Hybrid (kept right=%@)", rightBid);
         } else if (leftBid.length > 0) {
-            // Seamlessly move active 1-Screen / Left app to Right pane so native CarPlay opens on Left
-            [window.leftPane teardown];
+            // Seamlessly move active 1-Screen / Left app to Right pane without backgrounding its FBScene!
+            [window.leftPane teardownKeepingForeground:YES];
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:NO];
             [window.rightPane loadApplicationWithBundleID:leftBid displayName:leftName];
@@ -819,8 +839,8 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self rebuildHostedSetAndSync];
             CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (kept left=%@)", leftBid);
         } else if (rightBid.length > 0) {
-            // Seamlessly expand Right pane app (from Hybrid) to Full 1-Screen
-            [window.rightPane teardown];
+            // Seamlessly expand Right pane app (from Hybrid) to Full 1-Screen without backgrounding its FBScene!
+            [window.rightPane teardownKeepingForeground:YES];
             window.layoutMode = CPSLayoutModeSingle;
             [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:rightBid displayName:rightName];
@@ -1010,6 +1030,13 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (!prefs.hudEnabled || !self.rootWindow) return;
     if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
     [self.rootWindow.trafficHUDView updateLaneGuidanceSpec:laneSpec];
+}
+
+- (void)ipcBridgeDidReceiveHUDClearAlertCode:(NSString *)alertCode fromBundleID:(NSString *)bundleID {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.hudEnabled || !self.rootWindow) return;
+    if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
+    [self.rootWindow.trafficHUDView clearAlertCode:alertCode];
 }
 
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID {

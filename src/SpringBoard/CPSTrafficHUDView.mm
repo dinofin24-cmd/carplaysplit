@@ -626,12 +626,37 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             if (signType == CPSHUDSignNextSpeed && val <= 0) {
                 val = [alertTitle integerValue];
             }
-            NSTimeInterval ttl = (signType == CPSHUDSignNextSpeed) ? 12.0 : 10.0;
+            NSTimeInterval ttl = (signType == CPSHUDSignNextSpeed) ? 9.0 : 8.0;
             [self upsertAlertType:signType badgeValue:val distanceMeters:distanceMeters exitVariant:exitVar ttl:ttl];
         }
     }
 
     [self applyVisualStateAnimated:YES];
+}
+
+- (void)clearAlertCode:(NSString *)alertCode {
+    if (!alertCode.length) return;
+    BOOL changed = NO;
+    if ([alertCode isEqualToString:@"all"]) {
+        if (self.activeAlerts.count > 0) {
+            [self.activeAlerts removeAllObjects];
+            changed = YES;
+        }
+    } else {
+        CPSHUDSignType signType = CPSHUDSignUnclassified;
+        BOOL exitVar = NO;
+        if (CPSHUDSignFromAlertCode(alertCode, &signType, &exitVar)) {
+            for (NSInteger i = (NSInteger)self.activeAlerts.count - 1; i >= 0; i--) {
+                if (self.activeAlerts[(NSUInteger)i].signType == signType) {
+                    [self.activeAlerts removeObjectAtIndex:(NSUInteger)i];
+                    changed = YES;
+                }
+            }
+        }
+    }
+    if (changed) {
+        [self applyVisualStateAnimated:YES];
+    }
 }
 
 - (void)updateLaneGuidanceSpec:(NSString *)laneSpec {
