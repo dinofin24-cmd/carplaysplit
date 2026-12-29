@@ -25,7 +25,7 @@ CarPlaySplitSB_FILES = \
 	src/SpringBoard/CPSSplitManager.mm \
 	src/SpringBoard/CarPlaySplitSB.x
 CarPlaySplitSB_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common -Isrc/SpringBoard
-CarPlaySplitSB_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore
+CarPlaySplitSB_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore ImageIO
 
 CarPlaySplitCarPlay_FILES = \
 	src/Common/CPSLogger.mm \

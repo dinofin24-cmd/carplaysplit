@@ -1,11 +1,16 @@
 #import "CPSIPCBridge.h"
 #import "CPSPreferences.h"
 #import "CPSLogger.h"
+#import "CPSTrafficHUDView.h"
 
 @interface CPSIPCBridge ()
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, strong) dispatch_queue_t udpQueue;
 @property (nonatomic, strong) dispatch_source_t readSource;
+@property (nonatomic, assign) int iconListenFD;
+@property (nonatomic, strong) dispatch_queue_t iconQueue;
+@property (nonatomic, strong) dispatch_source_t iconAcceptSource;
+@property (nonatomic, assign) uint32_t sbBootToken;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *clientPorts;
 @end
 
@@ -24,20 +29,56 @@
     self = [super init];
     if (self) {
         _listenFD = -1;
+        _iconListenFD = -1;
+        _sbBootToken = (arc4random() | 1u);
         _clientPorts = [NSMutableDictionary dictionary];
         _udpQueue = dispatch_queue_create("com.carplaysplit.ipc.udp", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_attr_t iconAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        _iconQueue = dispatch_queue_create("com.carplaysplit.ipc.icon", iconAttr);
     }
     return self;
 }
 
 - (void)start {
-    if (self.listenFD >= 0) return;
+    if (self.listenFD < 0) {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) {
+            CPSLog(@"IPC", @"Failed to create SpringBoard UDP socket");
+        } else {
+            int reuse = 1;
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            CPSSetSocketNonBlockingSafe(fd);
 
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) {
-        CPSLog(@"IPC", @"Failed to create SpringBoard UDP socket");
-        return;
+            struct sockaddr_in addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(kCPSUDPPortSpringBoard);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+            if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+                CPSLog(@"IPC", @"Failed to bind UDP port %d", kCPSUDPPortSpringBoard);
+                close(fd);
+            } else {
+                self.listenFD = fd;
+                self.readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, self.udpQueue);
+                __weak typeof(self) weakSelf = self;
+                dispatch_source_set_event_handler(self.readSource, ^{
+                    [weakSelf drainPendingPackets];
+                });
+                dispatch_resume(self.readSource);
+                CPSLog(@"IPC", @"SpringBoard UDP IPC bridge listening on 127.0.0.1:%d", kCPSUDPPortSpringBoard);
+            }
+        }
     }
+
+    [self startIconTCPListenerIfNeeded];
+}
+
+- (void)startIconTCPListenerIfNeeded {
+    if (self.iconListenFD >= 0) return;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+
     int reuse = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     CPSSetSocketNonBlockingSafe(fd);
@@ -45,23 +86,97 @@
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(kCPSUDPPortSpringBoard);
+    addr.sin_port = htons(kCPSIconTCPPortSpringBoard);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        CPSLog(@"IPC", @"Failed to bind UDP port %d", kCPSUDPPortSpringBoard);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 8) != 0) {
+        CPSLog(@"IPC", @"Failed to bind/listen icon TCP port %d", kCPSIconTCPPortSpringBoard);
         close(fd);
         return;
     }
 
-    self.listenFD = fd;
-    self.readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, self.udpQueue);
+    self.iconListenFD = fd;
+    self.iconAcceptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, self.iconQueue);
     __weak typeof(self) weakSelf = self;
-    dispatch_source_set_event_handler(self.readSource, ^{
-        [weakSelf drainPendingPackets];
+    dispatch_source_set_event_handler(self.iconAcceptSource, ^{
+        [weakSelf drainPendingIconConnections];
     });
-    dispatch_resume(self.readSource);
-    CPSLog(@"IPC", @"SpringBoard UDP IPC bridge listening on 127.0.0.1:%d", kCPSUDPPortSpringBoard);
+    dispatch_resume(self.iconAcceptSource);
+    CPSLog(@"IPC", @"SpringBoard HUD icon TCP cache listening on 127.0.0.1:%d", kCPSIconTCPPortSpringBoard);
+}
+
+static BOOL CPSReadExactBytes(int fd, uint8_t *dst, size_t len) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = recv(fd, dst + got, len - got, 0);
+        if (n <= 0) return NO;
+        got += (size_t)n;
+    }
+    return YES;
+}
+
+- (void)drainPendingIconConnections {
+    while (YES) {
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof(peer);
+        int cfd = accept(self.iconListenFD, (struct sockaddr *)&peer, &plen);
+        if (cfd < 0) break;
+
+        // Strictly loopback only
+        if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+            close(cfd);
+            continue;
+        }
+
+        int zero = 0, one = 1;
+        ioctl(cfd, FIONBIO, &zero);
+        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+        struct timeval tv;
+        tv.tv_sec = 1;
+        tv.tv_usec = 500000;
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        // Header: 16-byte lowercase ASCII hex iconKey + 4-byte big-endian uint32 pngLen
+        uint8_t hdr[20];
+        if (!CPSReadExactBytes(cfd, hdr, sizeof(hdr))) {
+            close(cfd);
+            continue;
+        }
+
+        BOOL validHex = YES;
+        for (int i = 0; i < 16; i++) {
+            uint8_t c = hdr[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                validHex = NO;
+                break;
+            }
+        }
+        uint32_t pngLen = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) |
+                          ((uint32_t)hdr[18] << 8)  | ((uint32_t)hdr[19]);
+        if (!validHex || pngLen < 64 || pngLen > 131072) {
+            close(cfd);
+            continue;
+        }
+
+        NSMutableData *pngData = [NSMutableData dataWithLength:pngLen];
+        if (!pngData || !CPSReadExactBytes(cfd, (uint8_t *)pngData.mutableBytes, pngLen)) {
+            close(cfd);
+            continue;
+        }
+        close(cfd);
+
+        NSString *iconKey = [[NSString alloc] initWithBytes:hdr length:16 encoding:NSASCIIStringEncoding];
+        if (!iconKey.length) continue;
+
+        // Decode & downsample off main thread via ImageIO (<=140px, bounded NSCache)
+        if ([CPSTrafficHUDView storeOriginalPNGData:pngData forIconKey:iconKey]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDIconKey:)]) {
+                    [self.delegate ipcBridgeDidReceiveHUDIconKey:iconKey];
+                }
+            });
+        }
+    }
 }
 
 - (void)drainPendingPackets {
@@ -112,7 +227,7 @@ static CGRect CPSParseRectString(NSString *s) {
             ? [self.delegate ipcBridgeShouldFreezeNavBundleID:bid] : NO;
 
         NSString *reply = [NSString stringWithFormat:
-            @"PREFS!|enabled=%d|hosted=%d|freezeMap=%d|audioMix=%d|wirelessFix=%d|fpsCap=%d|ytIPad=%d|onCarKB=%d|hudOn=%d|hudSrc=%ld|hudDbg=%d",
+            @"PREFS!|enabled=%d|hosted=%d|freezeMap=%d|audioMix=%d|wirelessFix=%d|fpsCap=%d|ytIPad=%d|onCarKB=%d|hudOn=%d|hudSrc=%ld|hudDbg=%d|sbGen=%u",
             prefs.enabled ? 1 : 0,
             hosted ? 1 : 0,
             freezeMap ? 1 : 0,
@@ -123,7 +238,8 @@ static CGRect CPSParseRectString(NSString *s) {
             prefs.onCarKeyboardEnabled ? 1 : 0,
             prefs.hudEnabled ? 1 : 0,
             (long)prefs.hudSource,
-            prefs.hudDebugLogEnabled ? 1 : 0];
+            prefs.hudDebugLogEnabled ? 1 : 0,
+            self.sbBootToken];
 
         NSData *rd = [reply dataUsingEncoding:NSUTF8StringEncoding];
         sendto(self.listenFD, rd.bytes, rd.length, MSG_DONTWAIT, (const struct sockaddr *)&sender, sizeof(sender));

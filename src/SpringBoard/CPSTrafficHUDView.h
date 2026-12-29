@@ -59,6 +59,14 @@
                 overspeedFlash:(BOOL)flash
                       hudScale:(CGFloat)scale;
 
+/// Thread-safe background-friendly ImageIO downsampler (<=140px) & bounded NSCache for authentic VietMap Live PNG icons.
++ (BOOL)storeOriginalPNGData:(NSData *)pngData forIconKey:(NSString *)iconKey;
++ (UIImage *)cachedOriginalIconForKey:(NSString *)iconKey;
++ (void)purgeOriginalIconCache;
+
+/// Refreshes any visible alert slot matching iconKey once its authentic PNG finishes decoding.
+- (void)refreshIconIfShowingKey:(NSString *)iconKey;
+
 - (void)clearSignImageCache;
 - (void)stopTimers;
 

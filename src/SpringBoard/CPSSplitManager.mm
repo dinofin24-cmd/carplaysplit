@@ -1054,6 +1054,11 @@ static float (*CPSGetBacklightFn(void))(void) {
                                        sourceTag:tag];
 }
 
+- (void)ipcBridgeDidReceiveHUDIconKey:(NSString *)iconKey {
+    if (!self.rootWindow || !iconKey.length) return;
+    [self.rootWindow.trafficHUDView refreshIconIfShowingKey:iconKey];
+}
+
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID {
     return [self isBundleIDHostedOnCarPlay:bundleID];
 }

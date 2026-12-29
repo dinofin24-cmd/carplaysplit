@@ -1,6 +1,50 @@
 #import "CPSTrafficHUDView.h"
 #import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #include <math.h>
+
+#pragma mark - Bounded Authentic VietMap PNG Icon Cache (ImageIO Downsampled <= 140px)
+
+static NSCache<NSString *, UIImage *> *CPSHUDOriginalIconCache(void) {
+    static NSCache<NSString *, UIImage *> *cache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 48;
+        cache.totalCostLimit = 6 * 1024 * 1024; // ~6 MiB upper ceiling (46 signs @ 140px ~= 3 MiB)
+    });
+    return cache;
+}
+
+static BOOL CPSIsPNGDataValid(NSData *data) {
+    if (![data isKindOfClass:[NSData class]] || data.length < 64 || data.length > 131072) return NO;
+    static const unsigned char kSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    return (memcmp(data.bytes, kSig, 8) == 0);
+}
+
+static UIImage *CPSDecodeDownsampledPNG(NSData *pngData, NSUInteger *outCostBytes) {
+    if (!CPSIsPNGDataValid(pngData)) return nil;
+    NSDictionary *srcOpts = @{(__bridge NSString *)kCGImageSourceShouldCache: @NO};
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)pngData, (__bridge CFDictionaryRef)srcOpts);
+    if (!src) return nil;
+
+    NSDictionary *thumbOpts = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @140
+    };
+    CGImageRef cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)thumbOpts);
+    CFRelease(src);
+    if (!cgImg) return nil;
+
+    NSUInteger w = (NSUInteger)CGImageGetWidth(cgImg);
+    NSUInteger h = (NSUInteger)CGImageGetHeight(cgImg);
+    if (outCostBytes) *outCostBytes = MAX((NSUInteger)4096, w * h * 4);
+    UIImage *img = [UIImage imageWithCGImage:cgImg scale:1.0 orientation:UIImageOrientationUp];
+    CGImageRelease(cgImg);
+    return img;
+}
 
 #pragma mark - Active Alert Slot Model
 
@@ -9,13 +53,14 @@
 @property (nonatomic, assign) NSInteger badgeValue;
 @property (nonatomic, assign) NSInteger distanceMeters;
 @property (nonatomic, assign) BOOL exitVariant;
+@property (nonatomic, copy) NSString *iconKey;
 @property (nonatomic, assign) NSTimeInterval expiresAt;
 @end
 
 @implementation CPSHUDAlertItem
 @end
 
-#pragma mark - Individual Vertical Alert Slot View (QCVN Sign + Distance Pill)
+#pragma mark - Individual Vertical Alert Slot View (Authentic VietMap PNG or QCVN Vector + Distance Pill)
 
 @interface CPSHUDAlertSlotView : UIView
 @property (nonatomic, strong) UIImageView *signImageView;
@@ -46,15 +91,22 @@
 }
 
 - (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize scale:(CGFloat)scale compactScreen:(BOOL)compactScreen {
-    NSString *key = [NSString stringWithFormat:@"%ld|%ld|%d|%d",
-                     (long)item.signType, (long)item.badgeValue, item.exitVariant ? 1 : 0, (int)llround(signSize)];
+    UIImage *origImg = item.iconKey.length ? [CPSHUDOriginalIconCache() objectForKey:item.iconKey] : nil;
+    NSString *key = origImg
+        ? [NSString stringWithFormat:@"PNG|%@", item.iconKey]
+        : [NSString stringWithFormat:@"VEC|%ld|%ld|%d|%d",
+           (long)item.signType, (long)item.badgeValue, item.exitVariant ? 1 : 0, (int)llround(signSize)];
     if (![key isEqualToString:self.cachedSignKey] || !self.signImageView.image) {
         self.cachedSignKey = key;
-        self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
-                                                          signSize,
-                                                          item.badgeValue,
-                                                          YES,
-                                                          item.exitVariant);
+        if (origImg) {
+            self.signImageView.image = origImg;
+        } else {
+            self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
+                                                              signSize,
+                                                              item.badgeValue,
+                                                              YES,
+                                                              item.exitVariant);
+        }
     }
     self.urgentStyle = CPSHUDSignUsesUrgentDistancePill(item.signType);
 
@@ -504,11 +556,48 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     }
 }
 
++ (BOOL)storeOriginalPNGData:(NSData *)pngData forIconKey:(NSString *)iconKey {
+    if (!iconKey.length || !pngData.length) return NO;
+    NSCache<NSString *, UIImage *> *cache = CPSHUDOriginalIconCache();
+    if ([cache objectForKey:iconKey]) return YES;
+    NSUInteger cost = 0;
+    UIImage *img = CPSDecodeDownsampledPNG(pngData, &cost);
+    if (!img) return NO;
+    [cache setObject:img forKey:iconKey cost:cost];
+    return YES;
+}
+
++ (UIImage *)cachedOriginalIconForKey:(NSString *)iconKey {
+    if (!iconKey.length) return nil;
+    return [CPSHUDOriginalIconCache() objectForKey:iconKey];
+}
+
++ (void)purgeOriginalIconCache {
+    [CPSHUDOriginalIconCache() removeAllObjects];
+}
+
+- (void)refreshIconIfShowingKey:(NSString *)iconKey {
+    if (!iconKey.length) return;
+    BOOL found = NO;
+    for (CPSHUDAlertItem *it in self.activeAlerts) {
+        if ([it.iconKey isEqualToString:iconKey]) {
+            found = YES;
+            break;
+        }
+    }
+    if (!found) return;
+    for (CPSHUDAlertSlotView *sv in self.slotViews) {
+        sv.cachedSignKey = nil;
+    }
+    [self applyVisualStateAnimated:NO];
+}
+
 - (void)clearSignImageCache {
     self.cachedLimitSignKey = nil;
     for (CPSHUDAlertSlotView *sv in self.slotViews) {
         sv.cachedSignKey = nil;
     }
+    [CPSTrafficHUDView purgeOriginalIconCache];
 }
 
 - (CGFloat)effectiveHUDScaleForBounds:(CGRect)containerBounds {
@@ -541,7 +630,13 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         NSInteger pa = (a.signType == CPSHUDSignNextSpeed) ? 0 : (CPSHUDSignUsesUrgentDistancePill(a.signType) ? 1 : 2);
         NSInteger pb = (b.signType == CPSHUDSignNextSpeed) ? 0 : (CPSHUDSignUsesUrgentDistancePill(b.signType) ? 1 : 2);
         if (pa != pb) return (pa < pb) ? NSOrderedAscending : NSOrderedDescending;
-        return (a.signType < b.signType) ? NSOrderedAscending : NSOrderedDescending;
+        if (a.signType != b.signType) return (a.signType < b.signType) ? NSOrderedAscending : NSOrderedDescending;
+        if (a.distanceMeters != b.distanceMeters) {
+            if (a.distanceMeters == 0) return NSOrderedDescending;
+            if (b.distanceMeters == 0) return NSOrderedAscending;
+            return (a.distanceMeters < b.distanceMeters) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [(a.iconKey ?: @"") compare:(b.iconKey ?: @"")];
     }];
 
     if (list.count > 3) {
@@ -689,12 +784,14 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             NSInteger distM = (f.count >= 2) ? MAX(0, [f[1] integerValue]) : 0;
             NSInteger badge = (f.count >= 3) ? MAX(0, [f[2] integerValue]) : 0;
             BOOL isSticky   = (f.count >= 4) ? [f[3] boolValue] : NO;
+            NSString *iKey  = (f.count >= 5 && f[4].length == 16) ? f[4] : nil;
 
             CPSHUDAlertItem *item = [[CPSHUDAlertItem alloc] init];
             item.signType = signType;
             item.badgeValue = badge;
             item.distanceMeters = isSticky ? 0 : distM;
             item.exitVariant = exitVar;
+            item.iconKey = iKey;
             item.expiresAt = exp;
             [nextList addObject:item];
             if (nextList.count >= 3) break;

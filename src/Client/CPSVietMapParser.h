@@ -41,6 +41,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger distanceMeters;
 /// YES when the sign comes from updateStickyAlerts / overlay stickyAlerts (currently in effect)
 @property (nonatomic, assign) BOOL isSticky;
+/// First 16 lowercase hex chars of SHA-256 for authentic VietMap PNG icon caching (nil when no PNG)
+@property (nonatomic, copy, nullable) NSString *iconKey;
+/// Transient raw PNG bytes for one-time loopback upload to SpringBoard (cleared immediately after enqueue)
+@property (nonatomic, strong, nullable) NSData *pngData;
 @end
 
 @interface CPSVietMapLaneSnapshot : NSObject

@@ -28,6 +28,7 @@
                                       speedKmh:(NSInteger)speedKmh
                                     speedLimit:(NSInteger)speedLimit
                                     alertsSpec:(NSString *)alertsSpec;
+- (void)ipcBridgeDidReceiveHUDIconKey:(NSString *)iconKey;
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
 @end

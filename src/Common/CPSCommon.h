@@ -11,10 +11,10 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.4.9"
+#define kCPSVersionString @"0.5.0"
 
 // ============================================================================
-// Rootless-safe Paths & Localhost UDP Ports
+// Rootless-safe Paths & Localhost IPC Ports
 // ============================================================================
 
 #define kCPSPreferencesPath       ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.carplaysplit.preferences.plist")
@@ -24,6 +24,7 @@
 
 #define kCPSUDPPortSpringBoard    49821
 #define kCPSUDPPortCarPlayApp     49823
+#define kCPSIconTCPPortSpringBoard 49825
 
 // Darwin Notification Names
 #define kCPSDarwinPrefsChanged    "com.carplaysplit.prefs.changed"

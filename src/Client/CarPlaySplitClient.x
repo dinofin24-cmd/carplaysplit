@@ -84,6 +84,103 @@ static NSString *gVMLastEmittedLaneSpec = nil;
 static NSString *gVMLastEmittedSyncPacket = nil;
 static NSTimeInterval gVMLastSyncEmitTS = 0;
 static NSMutableSet<NSString *> *gVMLoggedUnknownDigests = nil;
+static NSMutableSet<NSString *> *gVMUploadedIconKeys = nil;
+static dispatch_queue_t gVMIconUploadQueue = nil;
+static uint32_t gLastSpringBoardGen = 0;
+
+static void CPSResetUploadedIconKeys(void) {
+    if (!gVMUploadedIconKeys) return;
+    @synchronized (gVMUploadedIconKeys) {
+        [gVMUploadedIconKeys removeAllObjects];
+    }
+}
+
+static BOOL CPSSendAllBytes(int fd, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n <= 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+static void CPSUploadVietMapIconsIfNeeded(NSArray<CPSVietMapAlertItem *> *items) {
+    if (!items.count || !CPSIsHUDCollectorActiveNow()) {
+        for (CPSVietMapAlertItem *it in items) it.pngData = nil;
+        return;
+    }
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gVMUploadedIconKeys = [NSMutableSet set];
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        gVMIconUploadQueue = dispatch_queue_create("com.carplaysplit.vm.iconupload", attr);
+    });
+
+    for (CPSVietMapAlertItem *it in items) {
+        NSString *key = it.iconKey;
+        NSData *png = it.pngData;
+        // Release raw PNG bytes from the alert item immediately so client holds 0 bytes persistently
+        it.pngData = nil;
+
+        if (key.length != 16 || png.length < 64 || png.length > 131072) continue;
+
+        BOOL shouldSend = NO;
+        @synchronized (gVMUploadedIconKeys) {
+            if (![gVMUploadedIconKeys containsObject:key]) {
+                if (gVMUploadedIconKeys.count >= 64) {
+                    [gVMUploadedIconKeys removeAllObjects];
+                }
+                [gVMUploadedIconKeys addObject:key];
+                shouldSend = YES;
+            }
+        }
+        if (!shouldSend) continue;
+
+        NSString *capturedKey = [key copy];
+        NSData *capturedPNG = png;
+        dispatch_async(gVMIconUploadQueue, ^{
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            if (fd < 0) {
+                @synchronized (gVMUploadedIconKeys) { [gVMUploadedIconKeys removeObject:capturedKey]; }
+                return;
+            }
+            int one = 1;
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+            struct timeval tv;
+            tv.tv_sec = 1;
+            tv.tv_usec = 500000;
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+            struct sockaddr_in addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(kCPSIconTCPPortSpringBoard);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+            BOOL ok = NO;
+            if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                uint8_t hdr[20];
+                const char *keyASCII = [capturedKey UTF8String];
+                if (keyASCII && strlen(keyASCII) == 16) {
+                    memcpy(hdr, keyASCII, 16);
+                    uint32_t len = (uint32_t)capturedPNG.length;
+                    hdr[16] = (uint8_t)((len >> 24) & 0xFF);
+                    hdr[17] = (uint8_t)((len >> 16) & 0xFF);
+                    hdr[18] = (uint8_t)((len >> 8) & 0xFF);
+                    hdr[19] = (uint8_t)(len & 0xFF);
+                    ok = CPSSendAllBytes(fd, hdr, sizeof(hdr)) &&
+                         CPSSendAllBytes(fd, (const uint8_t *)capturedPNG.bytes, capturedPNG.length);
+                }
+            }
+            close(fd);
+            if (!ok) {
+                @synchronized (gVMUploadedIconKeys) { [gVMUploadedIconKeys removeObject:capturedKey]; }
+            }
+        });
+    }
+}
 
 static BOOL CPSIsHUDCollectorActiveNow(void) {
     return (gTweakEnabled && gHUDEnabled && gIsHUDCandidate && CPSMatchesHUDSource(gMyBundleID, gHUDSource));
@@ -740,6 +837,7 @@ static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *metho
         NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
         NSArray<CPSVietMapAlertItem *> *parsed = CPSVietMapParseAlertPayload(args, NO, unknowns);
         if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, method);
+        CPSUploadVietMapIconsIfNeeded(parsed);
         dispatch_async(dispatch_get_main_queue(), ^{
             gVMUpcomingAlerts = parsed;
             gVMLastAuthoritativeAlertTS = CACurrentMediaTime();
@@ -757,6 +855,7 @@ static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *metho
         NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
         NSArray<CPSVietMapAlertItem *> *parsed = CPSVietMapParseAlertPayload(args, YES, unknowns);
         if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, method);
+        CPSUploadVietMapIconsIfNeeded(parsed);
         dispatch_async(dispatch_get_main_queue(), ^{
             gVMStickyAlerts = parsed;
             gVMLastAuthoritativeAlertTS = CACurrentMediaTime();
@@ -793,6 +892,7 @@ static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *metho
         NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
         NSArray<CPSVietMapAlertItem *> *ovSticky = CPSVietMapParseOverlayStickyAlerts(args, unknowns);
         if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, @"updateMapOverlayData");
+        if (ovSticky) CPSUploadVietMapIconsIfNeeded(ovSticky);
         CPSVietMapLaneSnapshot *ovLanes = CPSVietMapParseOverlayLanes(args);
 
         if (validSpeeds || ovSticky || ovLanes) {
@@ -1742,6 +1842,13 @@ static void CPSStartClientUDPBridge(void) {
                         else if ([part hasPrefix:@"hudOn="]) gHUDEnabled = [[part substringFromIndex:6] boolValue];
                         else if ([part hasPrefix:@"hudSrc="]) gHUDSource = (CPSHUDSource)[[part substringFromIndex:7] integerValue];
                         else if ([part hasPrefix:@"hudDbg="]) gHUDDebugLog = [[part substringFromIndex:7] boolValue];
+                        else if ([part hasPrefix:@"sbGen="]) {
+                            uint32_t newGen = (uint32_t)strtoul([[part substringFromIndex:6] UTF8String], NULL, 10);
+                            if (newGen != 0 && newGen != gLastSpringBoardGen) {
+                                gLastSpringBoardGen = newGen;
+                                CPSResetUploadedIconKeys();
+                            }
+                        }
                     }
                     if (gIsYouTube) {
                         gYTiPadActive = CPSReadSyncYTiPadDarwinState();

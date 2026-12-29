@@ -224,6 +224,12 @@ static NSInteger CPSParseValidDistance(id val, BOOL *outValid) {
     return (NSInteger)llround(d);
 }
 
+static BOOL CPSHasValidPNGHeader(NSData *data) {
+    if (![data isKindOfClass:[NSData class]] || data.length < 64 || data.length > 131072) return NO;
+    static const unsigned char kPNGSig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    return (memcmp(data.bytes, kPNGSig, 8) == 0);
+}
+
 NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
                                                             BOOL isSticky,
                                                             NSMutableArray<NSString *> *unknownDigestsOut) {
@@ -247,6 +253,8 @@ NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
         NSString *assetName = nil;
         NSString *alertCode = nil;
         NSInteger badgeValue = 0;
+        NSString *iconKey = nil;
+        NSData *pngBytes = nil;
 
         id encoded = dict[@"image"];
         if ([encoded isKindOfClass:[NSString class]] && [(NSString *)encoded length] > 0) {
@@ -255,9 +263,21 @@ NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
                 NSData *imgBytes = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
                 NSString *digest = CPSVietMapSHA256Hex(imgBytes);
                 if (digest) {
+                    if (CPSHasValidPNGHeader(imgBytes)) {
+                        iconKey = [digest substringToIndex:16];
+                        pngBytes = imgBytes;
+                    }
                     assetName = CPSVietMapAssetNameForDigest(digest);
-                    if (!assetName && unknownDigestsOut && unknownDigestsOut.count < 4) {
-                        [unknownDigestsOut addObject:[NSString stringWithFormat:@"%@(%luB)", digest, (unsigned long)imgBytes.length]];
+                    if (!assetName) {
+                        if (unknownDigestsOut && unknownDigestsOut.count < 4) {
+                            [unknownDigestsOut addObject:[NSString stringWithFormat:@"%@(%luB)", digest, (unsigned long)imgBytes.length]];
+                        }
+                        // Even for a brand-new VietMap Live sign outside the 46-entry catalog, still show its authentic PNG under unclassified!
+                        if (pngBytes && iconKey.length) {
+                            assetName = @"unknown_vm.png";
+                            alertCode = @"unclassified";
+                            badgeValue = 0;
+                        }
                     }
                 }
             }
@@ -272,8 +292,10 @@ NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
             }
         }
 
-        if (!assetName || !CPSMapVietMapAssetName(assetName, &alertCode, &badgeValue)) {
-            continue;
+        if (!alertCode) {
+            if (!assetName || !CPSMapVietMapAssetName(assetName, &alertCode, &badgeValue)) {
+                continue;
+            }
         }
 
         BOOL distOK = NO;
@@ -286,6 +308,8 @@ NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
         entry.badgeValue = badgeValue;
         entry.distanceMeters = MAX(0, distM);
         entry.isSticky = isSticky;
+        entry.iconKey = iconKey;
+        entry.pngData = pngBytes;
         [results addObject:entry];
     }
 
@@ -564,7 +588,10 @@ NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> *upcoming
         }
         BOOL dup = NO;
         for (CPSVietMapAlertItem *ex in merged) {
-            if ([ex.alertCode isEqualToString:a.alertCode] && ex.badgeValue == a.badgeValue) {
+            BOOL sameIcon = (a.iconKey.length && ex.iconKey.length)
+                ? [ex.iconKey isEqualToString:a.iconKey]
+                : ([ex.alertCode isEqualToString:a.alertCode] && ex.badgeValue == a.badgeValue);
+            if (sameIcon) {
                 dup = YES;
                 break;
             }
@@ -572,7 +599,7 @@ NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> *upcoming
         if (!dup) [merged addObject:a];
     }
 
-    // 2. Active in-effect sticky alerts (without duplicating any upcoming sign of the same kind)
+    // 2. Active in-effect sticky alerts (without duplicating any upcoming sign of the same kind/icon)
     for (CPSVietMapAlertItem *s in sticky) {
         if (!s.alertCode.length) continue;
         // Current speed limit is already shown on the big circular badge on the left of the HUD
@@ -581,7 +608,10 @@ NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> *upcoming
         }
         BOOL dup = NO;
         for (CPSVietMapAlertItem *ex in merged) {
-            if ([ex.alertCode isEqualToString:s.alertCode] && ex.badgeValue == s.badgeValue) {
+            BOOL sameIcon = (s.iconKey.length && ex.iconKey.length)
+                ? [ex.iconKey isEqualToString:s.iconKey]
+                : ([ex.alertCode isEqualToString:s.alertCode] && ex.badgeValue == s.badgeValue);
+            if (sameIcon) {
                 dup = YES;
                 break;
             }
@@ -589,7 +619,7 @@ NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> *upcoming
         if (!dup) [merged addObject:s];
     }
 
-    // 3. Serialize up to 3 active slots: "code:dist:badge:sticky"
+    // 3. Serialize up to 3 active slots: "code:dist:badge:sticky:iconKey"
     NSMutableArray<NSString *> *encoded = [NSMutableArray array];
     NSUInteger limit = MIN(merged.count, (NSUInteger)3);
     for (NSUInteger i = 0; i < limit; i++) {
@@ -597,8 +627,9 @@ NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> *upcoming
         NSString *safeCode = [it.alertCode stringByReplacingOccurrencesOfString:@"|" withString:@"_"];
         safeCode = [safeCode stringByReplacingOccurrencesOfString:@";" withString:@"_"];
         safeCode = [safeCode stringByReplacingOccurrencesOfString:@":" withString:@"_"];
-        [encoded addObject:[NSString stringWithFormat:@"%@:%ld:%ld:%d",
-                            safeCode, (long)MAX(0, it.distanceMeters), (long)MAX(0, it.badgeValue), it.isSticky ? 1 : 0]];
+        NSString *safeKey = it.iconKey.length ? it.iconKey : @"";
+        [encoded addObject:[NSString stringWithFormat:@"%@:%ld:%ld:%d:%@",
+                            safeCode, (long)MAX(0, it.distanceMeters), (long)MAX(0, it.badgeValue), it.isSticky ? 1 : 0, safeKey]];
     }
     return [encoded componentsJoinedByString:@";"];
 }
