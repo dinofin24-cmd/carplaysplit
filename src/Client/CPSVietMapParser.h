@@ -50,6 +50,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger distanceMeters;
 @end
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /// Computes lowercase hex SHA-256 of PNG alert bytes (bounded to <= 128 KiB).
 NSString * _Nullable CPSVietMapSHA256Hex(NSData *imageData);
 
@@ -93,5 +97,9 @@ NSString *CPSVietMapDirsFromBitmask(NSUInteger mask);
 NSString *CPSVietMapSerializeSyncAlerts(NSArray<CPSVietMapAlertItem *> * _Nullable upcoming,
                                         NSArray<CPSVietMapAlertItem *> * _Nullable sticky,
                                         NSInteger currentSpeedLimit);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
