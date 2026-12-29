@@ -543,15 +543,17 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 
     self.actionTitleLabel.text = [NSString stringWithFormat:@"Mở %@ ở đâu?", entry.displayName ?: entry.bundleID];
 
-    // Tag encoding: 100 = Native CarPlay, 0 = Left, 1 = Right, 2 = Hybrid Right, 3 = Full 1-Screen
+    // Strict Native CarPlay vs UI Phone separation
     NSMutableArray<NSDictionary *> *specs = [NSMutableArray array];
     if (entry.isNativeCarPlay) {
         [specs addObject:@{@"title": @"CarPlay gốc", @"tag": @(100), @"bg": [UIColor colorWithRed:0.10 green:0.68 blue:0.46 alpha:0.95]}];
+        [specs addObject:@{@"title": @"Hybrid (CarPlay)", @"tag": @(CPSPickerTargetHybridNative), @"bg": [UIColor colorWithRed:0.10 green:0.48 blue:0.64 alpha:0.92]}];
+    } else {
+        [specs addObject:@{@"title": @"Ô Trái", @"tag": @(CPSPickerTargetLeft), @"bg": [UIColor colorWithWhite:1.0 alpha:0.14]}];
+        [specs addObject:@{@"title": @"Ô Phải", @"tag": @(CPSPickerTargetRight), @"bg": [UIColor colorWithWhite:1.0 alpha:0.14]}];
+        [specs addObject:@{@"title": @"Hybrid", @"tag": @(CPSPickerTargetHybridRight), @"bg": [UIColor colorWithRed:0.10 green:0.62 blue:0.46 alpha:0.90]}];
+        [specs addObject:@{@"title": @"1 Màn", @"tag": @(CPSPickerTargetFull), @"bg": [UIColor colorWithRed:0.16 green:0.52 blue:0.95 alpha:0.90]}];
     }
-    [specs addObject:@{@"title": @"Ô Trái", @"tag": @(CPSPickerTargetLeft), @"bg": [UIColor colorWithWhite:1.0 alpha:0.14]}];
-    [specs addObject:@{@"title": @"Ô Phải", @"tag": @(CPSPickerTargetRight), @"bg": [UIColor colorWithWhite:1.0 alpha:0.14]}];
-    [specs addObject:@{@"title": @"Hybrid", @"tag": @(CPSPickerTargetHybridRight), @"bg": [UIColor colorWithWhite:1.0 alpha:0.14]}];
-    [specs addObject:@{@"title": @"1 Màn", @"tag": @(CPSPickerTargetFull), @"bg": [UIColor colorWithRed:0.16 green:0.52 blue:0.95 alpha:0.90]}];
 
     for (NSDictionary *sp in specs) {
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];

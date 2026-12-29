@@ -32,11 +32,10 @@
 
 - (void)buildViews {
     _view = [[UIView alloc] initWithFrame:CGRectZero];
-    _view.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.97];
+    _view.backgroundColor = [UIColor blackColor];
     _view.clipsToBounds = YES;
-    _view.layer.cornerRadius = 10.0;
-    _view.layer.borderWidth = 1.0;
-    _view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    _view.layer.cornerRadius = 0.0;
+    _view.layer.borderWidth = 0.0;
 
     // Full-height hosted app container (no cluttered top header bar)
     _contentContainer = [[UIView alloc] initWithFrame:CGRectZero];
@@ -122,9 +121,8 @@
 
 - (void)updateFrame:(CGRect)frame {
     self.view.frame = frame;
-    BOOL fullBleed = (self.headerHidden || self.showCinemaFullButton);
-    self.view.layer.cornerRadius = fullBleed ? 0.0 : 10.0;
-    self.view.layer.borderWidth = fullBleed ? 0.0 : 1.0;
+    self.view.layer.cornerRadius = 0.0;
+    self.view.layer.borderWidth = 0.0;
 
     CGFloat w = frame.size.width;
     CGFloat h = frame.size.height;

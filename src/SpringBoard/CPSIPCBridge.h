@@ -43,7 +43,7 @@
 - (void)start;
 - (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)broadcastCommandToAllClients:(NSString *)cmd;
-- (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio;
+- (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio nativeOnRight:(BOOL)nativeOnRight;
 - (void)sendDockInsetsToCarPlayApp:(UIEdgeInsets)insets;
 - (void)sendLaunchNativeAppToCarPlayApp:(NSString *)bundleID;
 - (void)requestNativeAppsFromCarPlayApp;

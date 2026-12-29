@@ -4,6 +4,7 @@
 #import "CPSRuntimeInspector.h"
 
 static BOOL gCPSHybridActive = NO;
+static BOOL gCPSHybridNativeOnRight = NO;
 static CGFloat gCPSHybridRatio = 0.50;
 static UIEdgeInsets gCPSDockInsets = {0, 0, 0, 0};
 static __weak id gCurrentDashboard = nil;
@@ -58,12 +59,26 @@ static void CPSApplyHybridInsetsToRootVC(void) {
     CGRect b = vc.view.bounds;
     if (CGRectIsEmpty(b)) return;
 
-    CGFloat rightHybrid = gCPSHybridActive ? floor(b.size.width * (1.0 - gCPSHybridRatio)) : 0.0;
     UIEdgeInsets dockIn = CPSNativeDockShouldBeHidden() ? gCPSDockInsets : UIEdgeInsetsZero;
+    CGFloat usableW = MAX(100.0, b.size.width - dockIn.left - dockIn.right);
+    CGFloat leftInset = dockIn.left;
+    CGFloat rightInset = dockIn.right;
+
+    if (gCPSHybridActive) {
+        CGFloat splitFromLeft = round(usableW * gCPSHybridRatio);
+        if (gCPSHybridNativeOnRight) {
+            // UI Phone occupies [dockIn.left .. dockIn.left + splitFromLeft]; Native CarPlay occupies Right half
+            leftInset = dockIn.left + splitFromLeft;
+        } else {
+            // Native CarPlay occupies Left half; UI Phone occupies Right half
+            rightInset = dockIn.right + MAX(0.0, usableW - splitFromLeft);
+        }
+    }
+
     vc.additionalSafeAreaInsets = UIEdgeInsetsMake(dockIn.top,
-                                                   dockIn.left,
+                                                   leftInset,
                                                    dockIn.bottom,
-                                                   MAX(dockIn.right, rightHybrid));
+                                                   rightInset);
     CPSHideNativeDockViewsInRootVC(vc);
     [vc.view setNeedsLayout];
 }
@@ -431,9 +446,11 @@ static void CPSStartCarPlayUDPListener(void) {
                 if (parts.count >= 3) {
                     BOOL active = [parts[1] boolValue];
                     CGFloat ratio = MIN(MAX([parts[2] doubleValue], 0.25), 0.75);
+                    BOOL nativeRight = (parts.count >= 4) ? [parts[3] boolValue] : NO;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         gCPSHybridActive = active;
                         gCPSHybridRatio = ratio;
+                        gCPSHybridNativeOnRight = nativeRight;
                         CPSApplyHybridInsetsToRootVC();
                     });
                 }
@@ -461,6 +478,7 @@ static void CPSStartCarPlayUDPListener(void) {
             } else if ([msg isEqualToString:@"SB_GO_HOME"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     gCPSHybridActive = NO;
+                    gCPSHybridNativeOnRight = NO;
                     CPSApplyHybridInsetsToRootVC();
                     CPSNavigateCarPlayToAppGridHome();
                 });

@@ -449,8 +449,9 @@ static CGRect CPSParseRectString(NSString *s) {
     }
 }
 
-- (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio {
-    NSString *pkt = [NSString stringWithFormat:@"SB_HYBRID|%d|%.3f", hybridActive ? 1 : 0, ratio];
+- (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio nativeOnRight:(BOOL)nativeOnRight {
+    NSString *pkt = [NSString stringWithFormat:@"SB_HYBRID|%d|%.3f|%d",
+                     hybridActive ? 1 : 0, ratio, nativeOnRight ? 1 : 0];
     CPSSendUDPPacket(kCPSUDPPortCarPlayApp, pkt);
 }
 
