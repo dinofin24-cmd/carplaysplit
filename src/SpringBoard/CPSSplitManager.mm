@@ -1039,6 +1039,21 @@ static float (*CPSGetBacklightFn(void))(void) {
     [self.rootWindow.trafficHUDView clearAlertCode:alertCode];
 }
 
+- (void)ipcBridgeDidReceiveHUDSyncFromBundleID:(NSString *)bundleID
+                                      speedKmh:(NSInteger)speedKmh
+                                    speedLimit:(NSInteger)speedLimit
+                                    alertsSpec:(NSString *)alertsSpec {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.hudEnabled || !self.rootWindow) return;
+    if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
+    NSString *tag = CPSShortHUDSourceTag(bundleID);
+    self.rootWindow.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
+    [self.rootWindow.trafficHUDView syncSpeedKmh:speedKmh
+                                      speedLimit:speedLimit
+                                      alertsSpec:alertsSpec
+                                       sourceTag:tag];
+}
+
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID {
     return [self isBundleIDHostedOnCarPlay:bundleID];
 }

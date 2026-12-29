@@ -34,6 +34,13 @@
 /// Clears an active alert category immediately (e.g. when car has passed a camera or speed zone).
 - (void)clearAlertCode:(NSString *)alertCode;
 
+/// Atomically synchronizes speed, speed limit, and the exact current list of active alerts
+/// (`code:dist:badge:sticky;...`; empty string clears all signs immediately without waiting for TTL).
+- (void)syncSpeedKmh:(NSInteger)speedKmh
+          speedLimit:(NSInteger)speedLimit
+          alertsSpec:(NSString *)alertsSpec
+           sourceTag:(NSString *)sourceTag;
+
 /// Updates optional bottom R411 lane guidance pill (e.g. "SL:1,S:1,SR:1"; empty/nil clears it).
 - (void)updateLaneGuidanceSpec:(NSString *)laneSpec;
 

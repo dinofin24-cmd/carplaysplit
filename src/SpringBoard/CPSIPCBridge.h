@@ -24,6 +24,10 @@
                                     alertTitle:(NSString *)alertTitle;
 - (void)ipcBridgeDidReceiveHUDLaneSpec:(NSString *)laneSpec fromBundleID:(NSString *)bundleID;
 - (void)ipcBridgeDidReceiveHUDClearAlertCode:(NSString *)alertCode fromBundleID:(NSString *)bundleID;
+- (void)ipcBridgeDidReceiveHUDSyncFromBundleID:(NSString *)bundleID
+                                      speedKmh:(NSInteger)speedKmh
+                                    speedLimit:(NSInteger)speedLimit
+                                    alertsSpec:(NSString *)alertsSpec;
 - (BOOL)ipcBridgeIsBundleIDHosted:(NSString *)bundleID;
 - (BOOL)ipcBridgeShouldFreezeNavBundleID:(NSString *)bundleID;
 @end

@@ -1,16 +1,19 @@
 #import "CPSCommon.h"
 #import "CPSLogger.h"
+#import "CPSVietMapParser.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreLocation/CoreLocation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
+#import <mach-o/dyld.h>
 
 // Per-process runtime state synced over localhost UDP from SpringBoard
 static NSString *gMyBundleID = nil;
 static BOOL gIsNavApp = NO;
 static BOOL gIsHUDCandidate = NO;
+static BOOL gIsVietMapProcess = NO;
 static BOOL gIsYouTube = NO;
 static BOOL gTweakEnabled = YES;
 static BOOL gIsHostedInCarPlay = NO;
@@ -55,7 +58,7 @@ static void CPSEnsureClientTables(void) {
     });
 }
 
-#pragma mark - Authoritative Traffic Alert HUD Collector (Vietmap LIVE Flutter / GOFA / Waze)
+#pragma mark - Authoritative Traffic Alert HUD Collector (Vietmap LIVE MIT Flutter Protocol / GOFA / Waze)
 
 static NSTimeInterval gHUDLastDebugLogTS = 0;
 static NSTimeInterval gHUDLastFlutterSpeedTS = 0;
@@ -65,6 +68,22 @@ static NSString *gHUDLastVMCamCode = nil;
 static BOOL gVMHadActiveCam = NO;
 static BOOL gVMHadActiveNextSpeed = NO;
 static NSMutableDictionary<NSString *, NSNumber *> *gHUDRateLimitMap = nil;
+
+// Authoritative VietMap Live Flutter state (vml_main_channel + vietmap_car_method_channel)
+static BOOL gVMChannelHandlerInstalled = NO;
+static BOOL gVMMainChannelBound = NO;
+static BOOL gVMCarChannelBound = NO;
+static Ivar gFlutterChannelNameIvar = NULL;
+static NSTimeInterval gVMLastAuthoritativeAlertTS = 0;
+static NSArray<CPSVietMapAlertItem *> *gVMUpcomingAlerts = nil;
+static NSArray<CPSVietMapAlertItem *> *gVMStickyAlerts = nil;
+static NSString *gVMAdvanceLaneSpec = nil;
+static NSTimeInterval gVMAdvanceLaneTS = 0;
+static NSString *gVMOverlayLaneSpec = nil;
+static NSString *gVMLastEmittedLaneSpec = nil;
+static NSString *gVMLastEmittedSyncPacket = nil;
+static NSTimeInterval gVMLastSyncEmitTS = 0;
+static NSMutableSet<NSString *> *gVMLoggedUnknownDigests = nil;
 
 static BOOL CPSIsHUDCollectorActiveNow(void) {
     return (gTweakEnabled && gHUDEnabled && gIsHUDCandidate && CPSMatchesHUDSource(gMyBundleID, gHUDSource));
@@ -117,10 +136,60 @@ static void CPSEmitHUDClear(NSString *alertCode) {
 }
 
 static void CPSEmitHUDLaneSpec(NSString *laneSpec) {
-    if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length || !laneSpec.length) return;
-    if (!CPSHUDAllowEventKey([@"LANE|" stringByAppendingString:laneSpec], 1.2)) return;
-    NSString *clean = [laneSpec stringByReplacingOccurrencesOfString:@"|" withString:@""];
+    if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length) return;
+    NSString *clean = [laneSpec ?: @"" stringByReplacingOccurrencesOfString:@"|" withString:@""];
+    if ([clean isEqualToString:(gVMLastEmittedLaneSpec ?: @"")]) {
+        if (!clean.length) return;
+        if (!CPSHUDAllowEventKey([@"LANE|" stringByAppendingString:clean], 2.5)) return;
+    }
+    gVMLastEmittedLaneSpec = clean;
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"HUD_LANE|%@|%@", gMyBundleID, clean]);
+}
+
+static void CPSPublishVietMapHUDSnapshot(BOOL force) {
+    if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length) return;
+    NSTimeInterval now = CACurrentMediaTime();
+
+    NSString *alertsSpec = CPSVietMapSerializeSyncAlerts(gVMUpcomingAlerts, gVMStickyAlerts, gHUDLastLimit);
+    NSString *pkt = [NSString stringWithFormat:@"HUD_SYNC|%@|%ld|%ld|%@",
+                     gMyBundleID, (long)gHUDLastSpeed, (long)gHUDLastLimit, alertsSpec ?: @""];
+    if (force || ![pkt isEqualToString:(gVMLastEmittedSyncPacket ?: @"")] || (now - gVMLastSyncEmitTS) >= 2.5) {
+        gVMLastEmittedSyncPacket = pkt;
+        gVMLastSyncEmitTS = now;
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, pkt);
+    }
+
+    // Advance junction lanes take priority for 6.0s, then fall back to stretch overlay lanes (or clear)
+    NSString *effectiveLanes = @"";
+    if (gVMAdvanceLaneSpec.length && (now - gVMAdvanceLaneTS) <= 6.0) {
+        effectiveLanes = gVMAdvanceLaneSpec;
+    } else {
+        if (gVMAdvanceLaneSpec.length && (now - gVMAdvanceLaneTS) > 6.0) {
+            gVMAdvanceLaneSpec = nil;
+        }
+        if (gVMOverlayLaneSpec.length) {
+            effectiveLanes = gVMOverlayLaneSpec;
+        }
+    }
+    if (effectiveLanes.length || gVMLastEmittedLaneSpec.length) {
+        CPSEmitHUDLaneSpec(effectiveLanes);
+    }
+}
+
+static void CPSLogUnknownVietMapDigests(NSArray<NSString *> *digests, NSString *method) {
+    if (!digests.count) return;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gVMLoggedUnknownDigests = [NSMutableSet set];
+    });
+    @synchronized (gVMLoggedUnknownDigests) {
+        for (NSString *d in digests) {
+            if (![gVMLoggedUnknownDigests containsObject:d] && gVMLoggedUnknownDigests.count < 32) {
+                [gVMLoggedUnknownDigests addObject:d];
+                CPSLog(@"HUD_VM", @"Unknown VietMap alert PNG [%@]: sha256=%@", method ?: @"?", d);
+            }
+        }
+    }
 }
 
 static NSInteger CPSNormalizeQCVNSpeedLimit(NSInteger val) {
@@ -294,6 +363,10 @@ static BOOL CPSClassifyTrafficText(NSString *rawText,
 
 static void CPSParseAndEmitTrafficText(NSString *rawText, NSString *channel) {
     if (!rawText.length || !CPSIsHUDCollectorActiveNow()) return;
+    // Never allow loose TTS / Audio / Notification text scraping to inject phantom signs over VietMap Live's authoritative Flutter feed
+    if (gIsVietMapProcess && (gVMMainChannelBound || gVMCarChannelBound || gVMLastAuthoritativeAlertTS > 0)) {
+        return;
+    }
     CPSHUDDebugLogThrottled(channel, @"TXT", rawText);
 
     NSString *alertCode = nil, *alertTitle = nil;
@@ -613,48 +686,164 @@ static void CPSHandleVietmapCameraInformation(id args) {
     }
 }
 
-static void CPSHandleVietmapOverlayData(id args) {
-    if (!args || !CPSIsHUDCollectorActiveNow()) return;
+static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *method, id args) {
+    if (!method.length || !CPSIsHUDCollectorActiveNow()) return;
 
-    // In diagnostic mode, periodically dump ONLY top-level keys of updateMapOverlayData (skipping noisy addressModelView)
-    if (gHUDDebugLog && CPSHUDAllowEventKey(@"VM_OV_KEYS", 20.0)) {
-        NSDictionary *sampleDict = nil;
-        if ([args isKindOfClass:[NSArray class]] && [(NSArray *)args count] > 0 && [[(NSArray *)args firstObject] isKindOfClass:[NSDictionary class]]) {
-            sampleDict = [(NSArray *)args firstObject];
-        } else if ([args isKindOfClass:[NSDictionary class]]) {
-            sampleDict = (NSDictionary *)args;
+    // 1. Live speed on vml_main_channel
+    if ([method isEqualToString:@"updateCurrentSpeed"]) {
+        NSInteger spd = -1;
+        if ([args isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)args) != CFBooleanGetTypeID()) {
+            double v = [args doubleValue];
+            if (isfinite(v) && v >= 0.0 && v <= 300.0) spd = (NSInteger)llround(v);
+        } else if ([args isKindOfClass:[NSString class]] && [(NSString *)args length] > 0) {
+            double v = [(NSString *)args doubleValue];
+            if (isfinite(v) && v >= 0.0 && v <= 300.0) spd = (NSInteger)llround(v);
         }
-        if (sampleDict) {
-            NSMutableArray<NSString *> *summaryParts = [NSMutableArray array];
-            for (id k in sampleDict) {
-                NSString *ks = [k description];
-                if ([ks.lowercaseString containsString:@"address"]) continue;
-                id v = sampleDict[k];
-                if (!v || v == [NSNull null]) {
-                    [summaryParts addObject:[NSString stringWithFormat:@"%@=null", ks]];
-                } else if ([v isKindOfClass:[NSArray class]]) {
-                    [summaryParts addObject:[NSString stringWithFormat:@"%@[%lu]", ks, (unsigned long)[(NSArray *)v count]]];
-                } else if ([v isKindOfClass:[NSDictionary class]]) {
-                    [summaryParts addObject:[NSString stringWithFormat:@"%@{%@}", ks, [[(NSDictionary *)v allKeys] componentsJoinedByString:@","]]];
-                } else {
-                    NSString *vs = [[v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-                    if (vs.length > 32) vs = [vs substringToIndex:32];
-                    [summaryParts addObject:[NSString stringWithFormat:@"%@=%@", ks, vs]];
+        if (spd >= 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSTimeInterval now = CACurrentMediaTime();
+                gHUDLastFlutterSpeedTS = now;
+                if (spd != gHUDLastSpeed || (now - gHUDLastSpeedEmitTS) >= 2.5) {
+                    gHUDLastSpeed = spd;
+                    gHUDLastSpeedEmitTS = now;
+                    if (gVMLastAuthoritativeAlertTS > 0) {
+                        CPSPublishVietMapHUDSnapshot(NO);
+                    } else {
+                        CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+                    }
                 }
-            }
-            CPSLog(@"HUD_RAW", @"[%@][VM_OVERLAY_KEYS] %@", gMyBundleID, [summaryParts componentsJoinedByString:@" | "]);
+            });
         }
+        return;
     }
 
-    CPSInspectStructuredHUDObject(args, @"VM_OV", 0);
+    // 2. Road speed limit on vml_main_channel (0 or null explicitly clears the speed limit badge)
+    if ([method isEqualToString:@"updateSpeedLimit"]) {
+        NSInteger lim = -1;
+        if ([args isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)args) != CFBooleanGetTypeID()) {
+            double v = [args doubleValue];
+            if (isfinite(v) && v >= 10.0 && v <= 150.0) lim = (NSInteger)llround(v);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gHUDLastLimit = lim;
+            if (gVMLastAuthoritativeAlertTS > 0) {
+                CPSPublishVietMapHUDSnapshot(NO);
+            } else {
+                CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+            }
+        });
+        return;
+    }
+
+    // 3. Authoritative upcoming road signs (note VietMap's exact spelling "updateUpcommingAlerts")
+    if ([method isEqualToString:@"updateUpcommingAlerts"] || [method isEqualToString:@"updateUpcomingAlerts"]) {
+        NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
+        NSArray<CPSVietMapAlertItem *> *parsed = CPSVietMapParseAlertPayload(args, NO, unknowns);
+        if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, method);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gVMUpcomingAlerts = parsed;
+            gVMLastAuthoritativeAlertTS = CACurrentMediaTime();
+            if (gHUDDebugLog) {
+                NSString *ser = CPSVietMapSerializeSyncAlerts(gVMUpcomingAlerts, gVMStickyAlerts, gHUDLastLimit);
+                CPSHUDDebugLogThrottled(@"VM_MAIN", method, [NSString stringWithFormat:@"upcoming=%lu sync=[%@]", (unsigned long)parsed.count, ser]);
+            }
+            CPSPublishVietMapHUDSnapshot(NO);
+        });
+        return;
+    }
+
+    // 4. Authoritative in-effect sticky signs (e.g. residential zone, no overtaking zone)
+    if ([method isEqualToString:@"updateStickyAlerts"]) {
+        NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
+        NSArray<CPSVietMapAlertItem *> *parsed = CPSVietMapParseAlertPayload(args, YES, unknowns);
+        if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, method);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gVMStickyAlerts = parsed;
+            gVMLastAuthoritativeAlertTS = CACurrentMediaTime();
+            if (gHUDDebugLog) {
+                NSString *ser = CPSVietMapSerializeSyncAlerts(gVMUpcomingAlerts, gVMStickyAlerts, gHUDLastLimit);
+                CPSHUDDebugLogThrottled(@"VM_MAIN", method, [NSString stringWithFormat:@"sticky=%lu sync=[%@]", (unsigned long)parsed.count, ser]);
+            }
+            CPSPublishVietMapHUDSnapshot(NO);
+        });
+        return;
+    }
+
+    // 5. Authoritative advance junction lane guidance on vml_main_channel
+    if ([method isEqualToString:@"updateLaneInfo"]) {
+        CPSVietMapLaneSnapshot *snap = CPSVietMapParseAdvanceLanes(args);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSTimeInterval now = CACurrentMediaTime();
+            gVMAdvanceLaneSpec = snap.laneSpec.length ? snap.laneSpec : nil;
+            gVMAdvanceLaneTS = snap.laneSpec.length ? now : 0;
+            gVMLastAuthoritativeAlertTS = now;
+            if (gHUDDebugLog) {
+                CPSHUDDebugLogThrottled(@"VM_MAIN", @"updateLaneInfo", [NSString stringWithFormat:@"lanes=[%@] dist=%ldm", snap.laneSpec ?: @"", (long)snap.distanceMeters]);
+            }
+            CPSPublishVietMapHUDSnapshot(NO);
+        });
+        return;
+    }
+
+    // 6. Authoritative CarPlay overlay patch on vietmap_car_method_channel: [patchDict, isReplace]
+    if ([method isEqualToString:@"updateMapOverlayData"]) {
+        BOOL hasSpd = NO, hasLim = NO, isRep = NO;
+        NSInteger ovSpd = -1, ovLim = 0;
+        BOOL validSpeeds = CPSVietMapParseOverlaySpeeds(args, &hasSpd, &ovSpd, &hasLim, &ovLim, &isRep);
+        NSMutableArray<NSString *> *unknowns = [NSMutableArray array];
+        NSArray<CPSVietMapAlertItem *> *ovSticky = CPSVietMapParseOverlayStickyAlerts(args, unknowns);
+        if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, @"updateMapOverlayData");
+        CPSVietMapLaneSnapshot *ovLanes = CPSVietMapParseOverlayLanes(args);
+
+        if (validSpeeds || ovSticky || ovLanes) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSTimeInterval now = CACurrentMediaTime();
+                if (hasSpd && ovSpd >= 0) {
+                    gHUDLastSpeed = ovSpd;
+                    gHUDLastFlutterSpeedTS = now;
+                    gHUDLastSpeedEmitTS = now;
+                }
+                if (hasLim) {
+                    gHUDLastLimit = ovLim;
+                } else if (isRep) {
+                    gHUDLastLimit = -1;
+                }
+                if (ovSticky) {
+                    gVMStickyAlerts = ovSticky;
+                }
+                if (ovLanes) {
+                    gVMOverlayLaneSpec = ovLanes.laneSpec.length ? ovLanes.laneSpec : nil;
+                }
+                gVMLastAuthoritativeAlertTS = now;
+                CPSPublishVietMapHUDSnapshot(NO);
+            });
+        }
+        return;
+    }
+
+    // 7. Fallback camera feed ONLY when vml_main_channel upcoming/sticky alerts have not reported recently
+    if ([method isEqualToString:@"sendCameraInformation"]) {
+        NSTimeInterval now = CACurrentMediaTime();
+        if (gVMLastAuthoritativeAlertTS == 0 || (now - gVMLastAuthoritativeAlertTS) > 12.0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CPSHandleVietmapCameraInformation(args);
+            });
+        }
+        return;
+    }
 }
 
 static void CPSPollHUDTelemetryTick(void) {
     if (!CPSIsHUDCollectorActiveNow()) return;
     CPSEnsureClientTables();
 
-    // Live GPS speed fallback from CLLocationManager ONLY if Flutter updateCurrentSpeed hasn't reported in >3.5s
     NSTimeInterval now = CACurrentMediaTime();
+    // Refresh authoritative VietMap snapshot (keeps sticky signs alive past 12s HUD TTL & expires 6s advance lanes)
+    if (gIsVietMapProcess && gVMLastAuthoritativeAlertTS > 0) {
+        CPSPublishVietMapHUDSnapshot(NO);
+    }
+
+    // Live GPS speed fallback from CLLocationManager ONLY if Flutter updateCurrentSpeed hasn't reported in >3.5s
     if ((now - gHUDLastFlutterSpeedTS) < 3.5) {
         return;
     }
@@ -674,7 +863,11 @@ static void CPSPollHUDTelemetryTick(void) {
         if (kmh != gHUDLastSpeed || (now - gHUDLastSpeedEmitTS) >= 4.0) {
             gHUDLastSpeed = kmh;
             gHUDLastSpeedEmitTS = now;
-            CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+            if (gIsVietMapProcess && gVMLastAuthoritativeAlertTS > 0) {
+                CPSPublishVietMapHUDSnapshot(NO);
+            } else {
+                CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+            }
         }
     }
 }
@@ -697,7 +890,7 @@ typedef void (*CPSCPShowAlertIMP)(id, SEL, id, BOOL);
 static CPSCPShowAlertIMP gOrigCPShowAlert = NULL;
 
 static void CPSHookedCPShowAlert(id self, SEL _cmd, id alertObj, BOOL animated) {
-    if (CPSIsHUDCollectorActiveNow() && alertObj) {
+    if (CPSIsHUDCollectorActiveNow() && alertObj && !gIsVietMapProcess) {
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         NSArray *titles = CPSSafeInvoke(alertObj, @"titleVariants");
         NSArray *subs = CPSSafeInvoke(alertObj, @"subtitleVariants");
@@ -710,7 +903,7 @@ static void CPSHookedCPShowAlert(id self, SEL _cmd, id alertObj, BOOL animated) 
     if (gOrigCPShowAlert) gOrigCPShowAlert(self, _cmd, alertObj, animated);
 }
 
-// Channel 2b: Dynamic Flutter MethodChannel / StandardMethodCodec / JSONMethodCodec hooks (Vietmap LIVE / GOFA Flutter!)
+// Channel 2b: Dynamic Flutter MethodChannel (setMethodCallHandler: primary + codec fallback for VietMap LIVE / GOFA!)
 static __thread BOOL tInFlutterHook = NO;
 
 static BOOL CPSIsIgnoredFlutterMethod(NSString *method) {
@@ -737,46 +930,39 @@ static void CPSInspectFlutterCall(NSString *method, id args, NSString *chTag) {
     if (CPSIsIgnoredFlutterMethod(method)) return;
     tInFlutterHook = YES;
     @try {
-        // 1. Authoritative Vietmap LIVE current speed
-        if ([method isEqualToString:@"updateCurrentSpeed"]) {
-            NSInteger spd = -1;
-            if ([args isKindOfClass:[NSNumber class]]) {
-                spd = (NSInteger)llround([args doubleValue]);
-            } else if ([args isKindOfClass:[NSString class]] && [(NSString *)args length] > 0) {
-                spd = (NSInteger)llround([(NSString *)args doubleValue]);
-            }
-            if (spd >= 0 && spd <= 260) {
-                NSTimeInterval now = CACurrentMediaTime();
-                gHUDLastFlutterSpeedTS = now;
-                if (spd != gHUDLastSpeed || (now - gHUDLastSpeedEmitTS) >= 3.0) {
-                    gHUDLastSpeed = spd;
-                    gHUDLastSpeedEmitTS = now;
-                    CPSEmitHUDPacket(gHUDLastSpeed, gHUDLastLimit, @"", 0, @"", 0);
+        if (gIsVietMapProcess) {
+            // In VietMap Live, route ONLY verified Flutter protocol methods; skip codec duplicates once channel handlers are bound
+            BOOL isMainMethod = ([method isEqualToString:@"updateCurrentSpeed"] ||
+                                 [method isEqualToString:@"updateSpeedLimit"] ||
+                                 [method isEqualToString:@"updateUpcommingAlerts"] ||
+                                 [method isEqualToString:@"updateUpcomingAlerts"] ||
+                                 [method isEqualToString:@"updateStickyAlerts"] ||
+                                 [method isEqualToString:@"updateLaneInfo"]);
+            if (isMainMethod) {
+                if (!gVMMainChannelBound) {
+                    CPSHandleVietMapFlutterMethod(@"vml_main_channel", method, args);
                 }
+                tInFlutterHook = NO;
+                return;
             }
-            tInFlutterHook = NO;
-            return;
-        }
-
-        // 2. Authoritative Vietmap LIVE camera & speed-limit JSON feed
-        if ([method isEqualToString:@"sendCameraInformation"]) {
-            if (gHUDDebugLog && args) {
-                NSString *argDesc = [[args description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-                CPSHUDDebugLogThrottled(chTag, method, [NSString stringWithFormat:@"%@(%@)", method, argDesc]);
+            if ([method isEqualToString:@"updateMapOverlayData"]) {
+                if (!gVMCarChannelBound) {
+                    CPSHandleVietMapFlutterMethod(@"vietmap_car_method_channel", method, args);
+                }
+                tInFlutterHook = NO;
+                return;
             }
-            CPSHandleVietmapCameraInformation(args);
+            if ([method isEqualToString:@"sendCameraInformation"]) {
+                CPSHandleVietMapFlutterMethod(@"fallback", method, args);
+                tInFlutterHook = NO;
+                return;
+            }
+            // Do NOT run generic dictionary scraping on other VietMap Flutter methods (prevents phantom signs!)
             tInFlutterHook = NO;
             return;
         }
 
-        // 3. Authoritative Vietmap LIVE map overlay data (with address/street blacklist!)
-        if ([method isEqualToString:@"updateMapOverlayData"]) {
-            CPSHandleVietmapOverlayData(args);
-            tInFlutterHook = NO;
-            return;
-        }
-
-        // 4. Other Flutter methods: ONLY inspect structured args if method name explicitly relates to traffic/HUD/signs
+        // Non-VietMap Flutter apps (e.g. GOFA): inspect dedicated traffic/HUD methods cleanly
         NSString *ml = method.lowercaseString;
         BOOL isTrafficMethod = ([ml containsString:@"speed"] || [ml containsString:@"limit"] ||
                                 [ml containsString:@"sign"] || [ml containsString:@"warn"] ||
@@ -792,6 +978,45 @@ static void CPSInspectFlutterCall(NSString *method, id args, NSString *chTag) {
         }
     } @catch (__unused NSException *e) {}
     tInFlutterHook = NO;
+}
+
+typedef void (^CPSFlutterResultBlock)(id result);
+typedef void (^CPSFlutterCallHandler)(id call, CPSFlutterResultBlock result);
+typedef void (*CPSFlutterSetHandlerIMP)(id, SEL, CPSFlutterCallHandler);
+static CPSFlutterSetHandlerIMP gOrigFlutterSetHandler = NULL;
+
+static void CPSHookedFlutterSetHandler(id self, SEL _cmd, CPSFlutterCallHandler handler) {
+    id chNameObj = (gFlutterChannelNameIvar && self) ? object_getIvar(self, gFlutterChannelNameIvar) : nil;
+    NSString *chName = [chNameObj isKindOfClass:[NSString class]] ? (NSString *)chNameObj : nil;
+    BOOL isVMMain = [chName isEqualToString:@"vml_main_channel"];
+    BOOL isVMCar  = [chName isEqualToString:@"vietmap_car_method_channel"];
+    if (!handler || !gIsVietMapProcess || (!isVMMain && !isVMCar)) {
+        if (gOrigFlutterSetHandler) gOrigFlutterSetHandler(self, _cmd, handler);
+        return;
+    }
+
+    if (isVMMain) gVMMainChannelBound = YES;
+    if (isVMCar)  gVMCarChannelBound = YES;
+    NSString *capturedCh = [chName copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CPSLog(@"HUD_VM", @"Bound authoritative VietMap Flutter channel: %@", capturedCh);
+    });
+
+    CPSFlutterCallHandler origHandler = [handler copy];
+    CPSFlutterCallHandler wrapped = ^(id call, CPSFlutterResultBlock result) {
+        @try {
+            if (call && CPSIsHUDCollectorActiveNow()) {
+                NSString *m = CPSSafeInvoke(call, @"method");
+                id a = CPSSafeInvoke(call, @"arguments");
+                if ([m isKindOfClass:[NSString class]]) {
+                    CPSHandleVietMapFlutterMethod(capturedCh, m, a);
+                }
+            }
+        } @catch (__unused NSException *e) {}
+        // Forward every call and its original reply block exactly once.
+        origHandler(call, result);
+    };
+    if (gOrigFlutterSetHandler) gOrigFlutterSetHandler(self, _cmd, wrapped);
 }
 
 typedef id (*CPSFlutterDecodeIMP)(id, SEL, id);
@@ -825,7 +1050,7 @@ static id CPSHookedJSONDecodeCall(id self, SEL _cmd, id data) {
 }
 
 static id CPSHookedStdEncodeCall(id self, SEL _cmd, id call) {
-    if (call && CPSIsHUDCollectorActiveNow()) {
+    if (call && CPSIsHUDCollectorActiveNow() && !gIsVietMapProcess) {
         NSString *m = CPSSafeInvoke(call, @"method");
         id a = CPSSafeInvoke(call, @"arguments");
         CPSInspectFlutterCall(m, a, @"FL_ENC");
@@ -834,27 +1059,27 @@ static id CPSHookedStdEncodeCall(id self, SEL _cmd, id call) {
 }
 
 static void CPSHookedFlutterInvoke2(id self, SEL _cmd, id method, id args) {
-    if ([method isKindOfClass:[NSString class]]) {
+    if (!gIsVietMapProcess && [method isKindOfClass:[NSString class]]) {
         CPSInspectFlutterCall((NSString *)method, args, @"FL_CH");
     }
     if (gOrigFlutterInvoke2) gOrigFlutterInvoke2(self, _cmd, method, args);
 }
 
 static void CPSHookedFlutterInvoke3(id self, SEL _cmd, id method, id args, id result) {
-    if ([method isKindOfClass:[NSString class]]) {
+    if (!gIsVietMapProcess && [method isKindOfClass:[NSString class]]) {
         CPSInspectFlutterCall((NSString *)method, args, @"FL_CH");
     }
     if (gOrigFlutterInvoke3) gOrigFlutterInvoke3(self, _cmd, method, args, result);
 }
 
-// Channel 3: Strict NSUserDefaults hook (ONLY dedicated speedLimit/trafficSign/HUD keys — skip latestLocation!)
+// Channel 3: Strict NSUserDefaults hook (ONLY non-VietMap apps with dedicated speedLimit/trafficSign/HUD keys)
 static __thread BOOL tInUDHook = NO;
 typedef void (*CPSUDSetObjIMP)(id, SEL, id, id);
 static CPSUDSetObjIMP gOrigUDSetObject = NULL;
 
 static void CPSHookedUDSetObject(id self, SEL _cmd, id value, id key) {
     if (gOrigUDSetObject) gOrigUDSetObject(self, _cmd, value, key);
-    if (!CPSIsHUDCollectorActiveNow() || tInUDHook || ![key isKindOfClass:[NSString class]] || !value) return;
+    if (gIsVietMapProcess || !CPSIsHUDCollectorActiveNow() || tInUDHook || ![key isKindOfClass:[NSString class]] || !value) return;
 
     NSString *k = (NSString *)key;
     NSString *kl = k.lowercaseString;
@@ -888,8 +1113,8 @@ static void CPSHookedUDSetObject(id self, SEL _cmd, id value, id key) {
 static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
     if (!gIsHUDCandidate) return;
 
-    // CarPlay.framework (navigation alert banners ONLY)
-    if (!gOrigCPShowAlert) {
+    // CarPlay.framework (navigation alert banners ONLY for non-VietMap apps)
+    if (!gOrigCPShowAlert && !gIsVietMapProcess) {
         Class mapTplCls = objc_getClass("CPMapTemplate");
         if (mapTplCls) {
             Method m = class_getInstanceMethod(mapTplCls, NSSelectorFromString(@"showNavigationAlert:animated:"));
@@ -897,7 +1122,38 @@ static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
         }
     }
 
-    // Flutter SDK bridge (Vietmap LIVE / GOFA Flutter navigation apps — zero hard-link!)
+    // Primary authoritative FlutterMethodChannel setMethodCallHandler: hook (ABI-validated, PAC-safe)
+    Class mChCls = objc_getClass("FlutterMethodChannel");
+    if (mChCls) {
+        if (!gVMChannelHandlerInstalled && gIsVietMapProcess) {
+            SEL setSel = NSSelectorFromString(@"setMethodCallHandler:");
+            Method mSet = class_getInstanceMethod(mChCls, setSel);
+            Ivar nameIvar = class_getInstanceVariable(mChCls, "_name");
+            if (mSet && nameIvar) {
+                const char *enc = method_getTypeEncoding(mSet);
+                const char *ivarEnc = ivar_getTypeEncoding(nameIvar);
+                NSMethodSignature *sig = enc ? [NSMethodSignature signatureWithObjCTypes:enc] : nil;
+                if (sig && sig.numberOfArguments == 3 &&
+                    strcmp(sig.methodReturnType, "v") == 0 &&
+                    strcmp([sig getArgumentTypeAtIndex:2], "@?") == 0 &&
+                    ivarEnc && ivarEnc[0] == '@') {
+                    gFlutterChannelNameIvar = nameIvar;
+                    gOrigFlutterSetHandler = (CPSFlutterSetHandlerIMP)method_setImplementation(mSet, (IMP)CPSHookedFlutterSetHandler);
+                    gVMChannelHandlerInstalled = YES;
+                }
+            }
+        }
+        if (!gOrigFlutterInvoke2) {
+            Method mi2 = class_getInstanceMethod(mChCls, NSSelectorFromString(@"invokeMethod:arguments:"));
+            if (mi2) gOrigFlutterInvoke2 = (CPSFlutterInvoke2IMP)method_setImplementation(mi2, (IMP)CPSHookedFlutterInvoke2);
+        }
+        if (!gOrigFlutterInvoke3) {
+            Method mi3 = class_getInstanceMethod(mChCls, NSSelectorFromString(@"invokeMethod:arguments:result:"));
+            if (mi3) gOrigFlutterInvoke3 = (CPSFlutterInvoke3IMP)method_setImplementation(mi3, (IMP)CPSHookedFlutterInvoke3);
+        }
+    }
+
+    // Flutter codec backup bridge (catches channels registered before setMethodCallHandler: & supports GOFA Flutter)
     Class stdCodec = objc_getClass("FlutterStandardMethodCodec");
     if (stdCodec) {
         if (!gOrigStdDecodeCall) {
@@ -916,23 +1172,21 @@ static void CPSInstallDynamicCarPlayHUDHooksIfNeeded(void) {
             if (md) gOrigJSONDecodeCall = (CPSFlutterDecodeIMP)method_setImplementation(md, (IMP)CPSHookedJSONDecodeCall);
         }
     }
-    Class mChCls = objc_getClass("FlutterMethodChannel");
-    if (mChCls) {
-        if (!gOrigFlutterInvoke2) {
-            Method mi2 = class_getInstanceMethod(mChCls, NSSelectorFromString(@"invokeMethod:arguments:"));
-            if (mi2) gOrigFlutterInvoke2 = (CPSFlutterInvoke2IMP)method_setImplementation(mi2, (IMP)CPSHookedFlutterInvoke2);
-        }
-        if (!gOrigFlutterInvoke3) {
-            Method mi3 = class_getInstanceMethod(mChCls, NSSelectorFromString(@"invokeMethod:arguments:result:"));
-            if (mi3) gOrigFlutterInvoke3 = (CPSFlutterInvoke3IMP)method_setImplementation(mi3, (IMP)CPSHookedFlutterInvoke3);
-        }
-    }
 
-    // Strict App Group NSUserDefaults hook
-    if (!gOrigUDSetObject) {
+    // Strict App Group NSUserDefaults hook (non-VietMap apps)
+    if (!gOrigUDSetObject && !gIsVietMapProcess) {
         Method mUD = class_getInstanceMethod([NSUserDefaults class], @selector(setObject:forKey:));
         if (mUD) gOrigUDSetObject = (CPSUDSetObjIMP)method_setImplementation(mUD, (IMP)CPSHookedUDSetObject);
     }
+}
+
+static void CPSOnDyldImageLoaded(const struct mach_header *header, intptr_t slide) {
+    (void)header;
+    (void)slide;
+    if (!gIsHUDCandidate || gVMChannelHandlerInstalled) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CPSInstallDynamicCarPlayHUDHooksIfNeeded();
+    });
 }
 
 #pragma mark - @3x GPU FPS Cap & Deep Map Freeze
@@ -1738,7 +1992,7 @@ static __thread BOOL tInScreenTraitHook = NO;
     if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
         [self setAllowsExternalPlayback:NO];
     }
-    if (CPSIsHUDCollectorActiveNow()) {
+    if (!gIsVietMapProcess && CPSIsHUDCollectorActiveNow()) {
         AVAsset *asset = self.currentItem.asset;
         if ([asset isKindOfClass:[AVURLAsset class]]) {
             NSString *fname = ((AVURLAsset *)asset).URL.lastPathComponent;
@@ -1853,11 +2107,11 @@ static __thread BOOL tInScreenTraitHook = NO;
 
 %end
 
-// 6. Traffic Alert HUD Audio & Notification Collectors (only active in Vietmap LIVE / GOFA / Waze!)
+// 6. Traffic Alert HUD Audio & Notification Collectors (only active in non-VietMap HUD apps like Waze/GOFA fallback)
 %hook AVSpeechSynthesizer
 
 - (void)speakUtterance:(AVSpeechUtterance *)utterance {
-    if (CPSIsHUDCollectorActiveNow() && utterance) {
+    if (!gIsVietMapProcess && CPSIsHUDCollectorActiveNow() && utterance) {
         NSString *s = utterance.speechString;
         if (!s.length && [utterance respondsToSelector:@selector(attributedSpeechString)]) {
             s = utterance.attributedSpeechString.string;
@@ -1874,7 +2128,7 @@ static __thread BOOL tInScreenTraitHook = NO;
 %hook AVAudioPlayer
 
 - (BOOL)play {
-    if (CPSIsHUDCollectorActiveNow()) {
+    if (!gIsVietMapProcess && CPSIsHUDCollectorActiveNow()) {
         NSString *fname = self.url.lastPathComponent;
         if (fname.length) {
             CPSParseAndEmitTrafficText(fname, @"AudioClip");
@@ -1888,7 +2142,7 @@ static __thread BOOL tInScreenTraitHook = NO;
 %hook UNUserNotificationCenter
 
 - (void)addNotificationRequest:(UNNotificationRequest *)request withCompletionHandler:(id)completionHandler {
-    if (CPSIsHUDCollectorActiveNow() && request.content) {
+    if (!gIsVietMapProcess && CPSIsHUDCollectorActiveNow() && request.content) {
         NSString *t = request.content.title ?: @"";
         NSString *b = request.content.body ?: @"";
         NSString *joined = [[NSString stringWithFormat:@"%@ %@", t, b] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1928,6 +2182,7 @@ static __thread BOOL tInScreenTraitHook = NO;
     gMyBundleID = [bid copy];
     gIsNavApp = CPSIsNavigationBundleID(bid);
     gIsHUDCandidate = CPSMatchesHUDSource(bid, CPSHUDSourceAuto);
+    gIsVietMapProcess = [bid.lowercaseString containsString:@"vietmap"];
     gIsYouTube = [bid isEqualToString:@"com.google.ios.youtube"];
 
     if (gIsYouTube) {
@@ -1941,6 +2196,7 @@ static __thread BOOL tInScreenTraitHook = NO;
     }
     if (gIsHUDCandidate) {
         CPSInstallDynamicCarPlayHUDHooksIfNeeded();
+        _dyld_register_func_for_add_image(CPSOnDyldImageLoaded);
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1949,6 +2205,9 @@ static __thread BOOL tInScreenTraitHook = NO;
         if (gIsYouTube) {
             CPSInstallYouTubeIPadHookIfNeeded();
             CPSApplyYouTubeTraitsToAllWindows();
+        }
+        if (gIsHUDCandidate) {
+            CPSInstallDynamicCarPlayHUDHooksIfNeeded();
         }
 
         // Redundant UIKit observers catch custom search bars (YouTube, Google Maps, Vietmap, Safari WKWebView, Flutter)
@@ -1976,6 +2235,17 @@ static __thread BOOL tInScreenTraitHook = NO;
             }];
             [nc addObserverForName:UISceneWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
                 CPSApplyDisplayLinkAndFreezeState();
+            }];
+        }
+        if (gIsVietMapProcess) {
+            [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+                gVMUpcomingAlerts = nil;
+                gVMStickyAlerts = nil;
+                gVMAdvanceLaneSpec = nil;
+                gVMOverlayLaneSpec = nil;
+                gHUDLastSpeed = -1;
+                gHUDLastLimit = -1;
+                CPSPublishVietMapHUDSnapshot(YES);
             }];
         }
 
@@ -2019,9 +2289,12 @@ static __thread BOOL tInScreenTraitHook = NO;
             // Re-run dynamic hook installer after 2.0s in case Flutter/CarPlay frameworks loaded lazily
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 CPSInstallDynamicCarPlayHUDHooksIfNeeded();
-                CPSLog(@"HUD_CLIENT", @"Attached authoritative HUD collector to %@ (port=%u flutter=%d cp=%d ud=%d)",
+                CPSLog(@"HUD_CLIENT", @"Attached authoritative HUD collector to %@ (port=%u vmHandler=%d vmMain=%d vmCar=%d codec=%d cp=%d ud=%d)",
                        gMyBundleID, gClientListenPort,
-                       (gOrigStdDecodeCall != NULL || gOrigFlutterInvoke2 != NULL) ? 1 : 0,
+                       gVMChannelHandlerInstalled ? 1 : 0,
+                       gVMMainChannelBound ? 1 : 0,
+                       gVMCarChannelBound ? 1 : 0,
+                       (gOrigStdDecodeCall != NULL) ? 1 : 0,
                        (gOrigCPShowAlert != NULL) ? 1 : 0,
                        (gOrigUDSetObject != NULL) ? 1 : 0);
             });

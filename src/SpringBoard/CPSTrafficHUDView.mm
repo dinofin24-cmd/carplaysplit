@@ -659,6 +659,53 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     }
 }
 
+- (void)syncSpeedKmh:(NSInteger)speedKmh
+          speedLimit:(NSInteger)speedLimit
+          alertsSpec:(NSString *)alertsSpec
+           sourceTag:(NSString *)sourceTag {
+    if (speedKmh >= 0) {
+        self.speedKmh = MIN(speedKmh, 299);
+    }
+    if (speedLimit > 0) {
+        self.speedLimit = speedLimit;
+    } else if (speedLimit < 0) {
+        self.speedLimit = 0;
+    }
+    if (sourceTag.length) {
+        self.sourceTag = sourceTag;
+    }
+
+    NSTimeInterval exp = CACurrentMediaTime() + 12.0;
+    NSMutableArray<CPSHUDAlertItem *> *nextList = [NSMutableArray array];
+    if (alertsSpec.length) {
+        for (NSString *entry in [alertsSpec componentsSeparatedByString:@";"]) {
+            if (!entry.length) continue;
+            NSArray<NSString *> *f = [entry componentsSeparatedByString:@":"];
+            if (f.count < 1 || !f[0].length) continue;
+            CPSHUDSignType signType = CPSHUDSignUnclassified;
+            BOOL exitVar = NO;
+            if (!CPSHUDSignFromAlertCode(f[0], &signType, &exitVar)) continue;
+
+            NSInteger distM = (f.count >= 2) ? MAX(0, [f[1] integerValue]) : 0;
+            NSInteger badge = (f.count >= 3) ? MAX(0, [f[2] integerValue]) : 0;
+            BOOL isSticky   = (f.count >= 4) ? [f[3] boolValue] : NO;
+
+            CPSHUDAlertItem *item = [[CPSHUDAlertItem alloc] init];
+            item.signType = signType;
+            item.badgeValue = badge;
+            item.distanceMeters = isSticky ? 0 : distM;
+            item.exitVariant = exitVar;
+            item.expiresAt = exp;
+            [nextList addObject:item];
+            if (nextList.count >= 3) break;
+        }
+    }
+
+    [self.activeAlerts removeAllObjects];
+    [self.activeAlerts addObjectsFromArray:nextList];
+    [self applyVisualStateAnimated:YES];
+}
+
 - (void)updateLaneGuidanceSpec:(NSString *)laneSpec {
     if (!laneSpec.length) {
         self.activeLanes = nil;
@@ -678,7 +725,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         if (dirs.length) {
             [parsed addObject:@{@"dirs": dirs, @"active": @(active)}];
         }
-        if (parsed.count >= 5) break;
+        if (parsed.count >= 6) break;
     }
 
     self.activeLanes = parsed.count ? parsed : nil;

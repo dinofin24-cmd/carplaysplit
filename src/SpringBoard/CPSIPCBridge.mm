@@ -259,6 +259,22 @@ static CGRect CPSParseRectString(NSString *s) {
         });
         return;
     }
+
+    if ([cmd isEqualToString:@"HUD_SYNC"] && parts.count >= 5) {
+        NSString *bid = parts[1];
+        NSInteger speedKmh = [parts[2] integerValue];
+        NSInteger speedLimit = [parts[3] integerValue];
+        NSString *alertsSpec = parts[4];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDSyncFromBundleID:speedKmh:speedLimit:alertsSpec:)]) {
+                [self.delegate ipcBridgeDidReceiveHUDSyncFromBundleID:bid
+                                                             speedKmh:speedKmh
+                                                           speedLimit:speedLimit
+                                                           alertsSpec:alertsSpec];
+            }
+        });
+        return;
+    }
 }
 
 - (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID {

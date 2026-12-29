@@ -17,5 +17,9 @@
    limitations under the License.
 
    ---
-   Acknowledgments:
-   Architectural research inspired by EthanArbuckle/carplay-cast (Apache-2.0).
+   Acknowledgments & Third-Party Notices:
+   1. Architectural research inspired by EthanArbuckle/carplay-cast (Apache-2.0).
+   2. VietMap Live Flutter channel protocol & SHA-256 alert catalog in
+      src/Client/CPSVietMapParser.h/.mm derived from GMapHUD (MIT License):
+      Copyright (c) 2026 GMapHUD contributors.
+
