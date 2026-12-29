@@ -96,7 +96,7 @@
                                                 set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"youtubeIPad2ColEnabled"]; }];
 
     CPSSettingSection *splitSec = [CPSSettingSection sectionWithHeader:@"BỐ CỤC CHIA ĐÔI CARPLAY"
-                                                                footer:@"Kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp để đổi bên. Chạm ô % để về 100%. Nếu app đã chỉnh tỷ lệ riêng thì sẽ ưu tiên hơn thanh mặc định. Bật YouTube iPad sẽ tự khởi động lại YouTube sang giao diện iPad (đẹp nhất khi mở 1 Màn)."
+                                                                footer:@"Kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp để đổi bên. Chạm ô % để về 100%. Nếu app đã chỉnh tỷ lệ riêng thì sẽ ưu tiên hơn thanh mặc định. Bật YouTube giao diện iPad sẽ áp dụng full màn hình cho cả 3 chế độ (Hybrid, Chia đôi và 1 Màn)."
                                                                   rows:@[modeRow, ratioRow, scaleRow, perAppScaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
 
     // Section 2: Thanh Dock 4 Vị Trí

@@ -685,7 +685,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             } else {
                 self.floatingPill.hidden = !showFallbackPill;
                 self.cinemaBar.hidden = YES;
-                CGRect singleF = CGRectInset(usable, 2.0, 2.0);
+                CGRect singleF = usable;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(singleF, CGRectInset(closeF, -6.0, -6.0))) {
                     self.leftPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
                 }

@@ -118,9 +118,14 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     CPSSafeInvokeVoidBool(s, @"bls_setBlanked:", NO);
     CPSSafeInvokeVoidBool(s, @"bls_setLiveUpdating:", YES);
 
-    SEL safeAreaSel = NSSelectorFromString(@"setSafeAreaInsetsPortrait:");
-    if ([s respondsToSelector:safeAreaSel]) {
-        ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(s, safeAreaSel, UIEdgeInsetsZero);
+    for (NSString *selName in @[@"setSafeAreaInsetsPortrait:",
+                                @"setSafeAreaInsetsLandscapeLeft:",
+                                @"setSafeAreaInsetsLandscapeRight:",
+                                @"setSafeAreaInsetsPortraitUpsideDown:"]) {
+        SEL safeAreaSel = NSSelectorFromString(selName);
+        if ([s respondsToSelector:safeAreaSel]) {
+            ((void (*)(id, SEL, UIEdgeInsets))objc_msgSend)(s, safeAreaSel, UIEdgeInsetsZero);
+        }
     }
 }
 
@@ -688,35 +693,55 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     CGFloat t = (userScale - 0.50) / 1.00; // 0.0 (50%) .. 0.5 (100%) .. 1.0 (150%)
 
     CGSize logicalSize = CGSizeZero;
-    CGFloat effScale = 1.0;
+    CGFloat effScaleX = 1.0;
+    CGFloat effScaleY = 1.0;
     UIInterfaceOrientation applyOrient = orientation;
+    BOOL isYouTubeIPad = (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
 
     if (self.cinemaFullscreen && W >= H) {
         // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 460000.0 : 720000.0;
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 520000.0 : 820000.0;
         CGFloat lh = round(500.0 - t * 240.0); // 500 (50%) -> 380 (100%) -> 260 (150%)
         CGFloat lw = round(lh * aspect);
+        if (isYouTubeIPad && lw < 640.0) {
+            lw = 640.0;
+            lh = MAX(180.0, round(lw / MAX(aspect, 0.25)));
+        }
         if (lw * lh > maxArea) {
             CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
             lw = MAX(320.0, round(lw * shrink));
-            lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
+            lh = MAX(180.0, round(lw / MAX(aspect, 0.25)));
         }
         CGFloat zoomMult = (self.cinemaZoomMode == CPSCinemaZoomFill115) ? 1.15 :
                            (self.cinemaZoomMode == CPSCinemaZoomUltra128) ? 1.28 : 1.0;
-        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0)) * zoomMult;
+        effScaleX = (W / MAX(lw, 1.0)) * zoomMult;
+        effScaleY = (H / MAX(lh, 1.0)) * zoomMult;
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
-    } else if (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] && W > H) {
-        // Full edge-to-edge YouTube iPad 2-Column mode (capped for 4GB RAM @3x VRAM safety)
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 480000.0 : 780000.0;
-        CGFloat lwMin = 660.0;
-        CGFloat lwMax = MIN(1080.0, round(sqrt(maxArea * MAX(aspect, 0.5))));
-        if (lwMax < lwMin + 100.0) lwMax = lwMin + 100.0;
+    } else if (isYouTubeIPad) {
+        // Full 100% edge-to-edge YouTube iPad mode across ALL 3 layouts (Hybrid, Dual Split, and 1-Screen Full-Screen).
+        // Keeps iPad logical width (~520..1024pt) while matching EXACT pane aspect (W / H) so there are ZERO black bars!
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled
+            ? (self.dualSplitPane ? 480000.0 : 580000.0)
+            : (self.dualSplitPane ? 780000.0 : 960000.0);
+        CGFloat safeAspect = MAX(aspect, 0.25);
+        CGFloat lwCap = floor(sqrt(maxArea * safeAspect));
+        CGFloat lwMin = MIN(620.0, lwCap);
+        CGFloat lwMax = MIN(1024.0, lwCap);
+        if (lwMax < lwMin) lwMax = lwMin;
 
-        CGFloat lw = round(lwMax * pow(lwMin / MAX(lwMax, 1.0), t));
-        CGFloat lh = MAX(260.0, round(lw / MAX(aspect, 0.5)));
-        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
+        CGFloat lw = round(lwMax * pow(MAX(lwMin, 1.0) / MAX(lwMax, 1.0), t));
+        lw = MAX(520.0, lw);
+        CGFloat lh = MAX(180.0, round(lw / safeAspect));
+        if (lw * lh > maxArea) {
+            CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
+            lw = MAX(520.0, round(lw * shrink));
+            lh = MAX(180.0, round(lw / safeAspect));
+        }
         logicalSize = CGSizeMake(lw, lh);
+        // Since lh = round(lw / (W/H)), W/lw and H/lh match within <0.4% and eliminate every 1px black edge sliver!
+        effScaleX = W / MAX(lw, 1.0);
+        effScaleY = H / MAX(lh, 1.0);
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (scalingMode == CPSScalingModeNativeResize) {
         // True direct-ratio UI Phone Scaling (50% .. 150%) with exact pane aspect ratio & 4GB RAM @3x VRAM ceiling:
@@ -745,14 +770,18 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
             lh = MAX(minH, round(lw / MAX(aspect, 0.25)));
         }
 
-        effScale = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
+        CGFloat s = MIN(W / MAX(lw, 1.0), H / MAX(lh, 1.0));
+        effScaleX = s;
+        effScaleY = s;
         logicalSize = CGSizeMake(lw, lh);
     } else {
         // Aspect-Scale Fallback for fixed-layout apps
         logicalSize = UIInterfaceOrientationIsLandscape(orientation)
             ? CGSizeMake(MAX(phoneSize.width, phoneSize.height), MIN(phoneSize.width, phoneSize.height))
             : CGSizeMake(MIN(phoneSize.width, phoneSize.height), MAX(phoneSize.width, phoneSize.height));
-        effScale = MIN(W / logicalSize.width, H / logicalSize.height) * userScale;
+        CGFloat s = MIN(W / logicalSize.width, H / logicalSize.height) * userScale;
+        effScaleX = s;
+        effScaleY = s;
     }
 
     CGRect prevLogical = self.lastLogicalFrame;
@@ -767,7 +796,7 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     targetWrap.transform = CGAffineTransformIdentity;
     targetWrap.bounds = self.lastLogicalFrame;
     targetWrap.center = CGPointMake(W * 0.5, H * 0.5);
-    targetWrap.transform = CGAffineTransformMakeScale(effScale, effScale);
+    targetWrap.transform = CGAffineTransformMakeScale(effScaleX, effScaleY);
 
     if (self.scaleWrapperView) {
         self.hostedView.transform = CGAffineTransformIdentity;
@@ -780,10 +809,10 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     if (isInitial || changed) {
         id curS = CPSSafeInvoke(self.scene, @"settings");
         CGRect actF = CPSSafeInvokeRect(curS, @"frame", CGRectZero);
-        CPSLog(@"SCALE", @"%@ (pref=%.0f%% custom=%d dual=%d ytIPad=%d) pane=%.0fx%.0f -> req=%.0fx%.0f actual=%.0fx%.0f scale=%.2f",
+        CPSLog(@"SCALE", @"%@ (pref=%.0f%% custom=%d dual=%d ytIPad=%d) pane=%.0fx%.0f -> req=%.0fx%.0f actual=%.0fx%.0f scale=%.2fx%.2f",
                self.bundleIdentifier, prefScale * 100.0, hasCustom ? 1 : 0,
                self.dualSplitPane ? 1 : 0, self.youtubeIPad2ColMode ? 1 : 0,
-               W, H, logicalSize.width, logicalSize.height, actF.size.width, actF.size.height, effScale);
+               W, H, logicalSize.width, logicalSize.height, actF.size.width, actF.size.height, effScaleX, effScaleY);
     }
 }
 

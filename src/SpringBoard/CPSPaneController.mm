@@ -113,7 +113,6 @@
     self.sceneHost.scalingMode = self.scalingMode;
     self.sceneHost.zoomScale = self.zoomScale;
     self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
-                                          self.showCinemaFullButton &&
                                           [bundleID isEqualToString:@"com.google.ios.youtube"]);
     self.sceneHost.dualSplitPane = self.dualSplitMode;
 
@@ -123,8 +122,9 @@
 
 - (void)updateFrame:(CGRect)frame {
     self.view.frame = frame;
-    self.view.layer.cornerRadius = self.headerHidden ? 0.0 : 10.0;
-    self.view.layer.borderWidth = self.headerHidden ? 0.0 : 1.0;
+    BOOL fullBleed = (self.headerHidden || self.showCinemaFullButton);
+    self.view.layer.cornerRadius = fullBleed ? 0.0 : 10.0;
+    self.view.layer.borderWidth = fullBleed ? 0.0 : 1.0;
 
     CGFloat w = frame.size.width;
     CGFloat h = frame.size.height;
@@ -154,8 +154,6 @@
 
     if (self.sceneHost && self.sceneHost.isActive) {
         self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
-                                              self.showCinemaFullButton &&
-                                              !self.sceneHost.cinemaFullscreen &&
                                               [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
         self.sceneHost.dualSplitPane = self.dualSplitMode;
         self.sceneHost.deferSceneMutation = self.liveDragPreview;

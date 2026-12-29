@@ -1758,17 +1758,16 @@ static BOOL CPSReadSyncYTiPadDarwinState(void) {
 static __thread BOOL tInYTTraitOverride = NO;
 
 static void CPSApplyYouTubeTraitOverridesToObject(id target, CGFloat widthHint) {
+    (void)widthHint;
     if (!gIsYouTube || !target || tInYTTraitOverride) return;
     tInYTTraitOverride = YES;
     @try {
         id overrides = CPSSafeInvoke(target, @"traitOverrides");
         if (overrides) {
             if (gYTiPadActive) {
-                NSInteger hClass = (widthHint < 10.0 || widthHint >= 520.0)
-                    ? (NSInteger)UIUserInterfaceSizeClassRegular
-                    : (NSInteger)UIUserInterfaceSizeClassCompact;
+                // Keep iPad Regular size classes across Hybrid, Dual Split, and Full-Screen panes
                 CPSSafeInvokeVoidInt(overrides, @"setUserInterfaceIdiom:", (NSInteger)UIUserInterfaceIdiomPad);
-                CPSSafeInvokeVoidInt(overrides, @"setHorizontalSizeClass:", hClass);
+                CPSSafeInvokeVoidInt(overrides, @"setHorizontalSizeClass:", (NSInteger)UIUserInterfaceSizeClassRegular);
                 CPSSafeInvokeVoidInt(overrides, @"setVerticalSizeClass:", (NSInteger)UIUserInterfaceSizeClassRegular);
             } else {
                 CPSSafeInvokeVoidInt(overrides, @"setUserInterfaceIdiom:", (NSInteger)UIUserInterfaceIdiomUnspecified);
@@ -1785,10 +1784,17 @@ static void CPSApplyYouTubeTraitsToAllWindows(void) {
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
         if (![sc isKindOfClass:[UIWindowScene class]]) continue;
         UIWindowScene *ws = (UIWindowScene *)sc;
-        CGFloat sceneW = 0.0;
+        CGRect sceneBounds = ws.coordinateSpace.bounds;
+        CGFloat sceneW = sceneBounds.size.width;
         for (UIWindow *w in ws.windows) {
             if (w.bounds.size.width > sceneW) sceneW = w.bounds.size.width;
-            CPSApplyYouTubeTraitOverridesToObject(w, w.bounds.size.width);
+            CPSApplyYouTubeTraitOverridesToObject(w, sceneW);
+            if (gYTiPadActive && gIsHostedInCarPlay &&
+                sceneBounds.size.width >= 160.0 && sceneBounds.size.height >= 160.0 &&
+                (fabs(w.frame.size.width - sceneBounds.size.width) > 2.0 ||
+                 fabs(w.frame.size.height - sceneBounds.size.height) > 2.0)) {
+                w.frame = CGRectMake(0, 0, sceneBounds.size.width, sceneBounds.size.height);
+            }
             if ([w respondsToSelector:@selector(traitCollectionDidChange:)]) {
                 [w setNeedsLayout];
             }
