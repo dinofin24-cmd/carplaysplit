@@ -853,6 +853,29 @@ static float (*CPSGetBacklightFn(void))(void) {
             [window presentAppPickerForTarget:CPSPickerTargetFull];
             CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (opening picker for full screen)");
         }
+    } else if (mode == CPSLayoutModeDualSplit) {
+        prefs.defaultLayoutMode = CPSLayoutModeDualSplit;
+        [prefs save];
+
+        window.layoutMode = CPSLayoutModeDualSplit;
+        [window relayoutAnimated:YES];
+        [self rebuildHostedSetAndSync];
+
+        if (leftBid.length > 0 && rightBid.length > 0) {
+            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept left=%@ right=%@)", leftBid, rightBid);
+        } else if (leftBid.length > 0) {
+            self.lastFocusedSide = CPSPaneSideRight;
+            [window presentAppPickerForTarget:CPSPickerTargetRight];
+            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept left=%@, picking right)", leftBid);
+        } else if (rightBid.length > 0) {
+            self.lastFocusedSide = CPSPaneSideLeft;
+            [window presentAppPickerForTarget:CPSPickerTargetLeft];
+            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept right=%@, picking left)", rightBid);
+        } else {
+            self.lastFocusedSide = CPSPaneSideLeft;
+            [window presentAppPickerForTarget:CPSPickerTargetLeft];
+            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (picking left pane)");
+        }
     }
 }
 

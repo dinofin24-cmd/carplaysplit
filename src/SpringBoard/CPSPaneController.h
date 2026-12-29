@@ -27,6 +27,7 @@
 @property (nonatomic, assign) CPSScalingMode scalingMode;
 @property (nonatomic, assign) CGFloat zoomScale;
 @property (nonatomic, assign) BOOL headerHidden;
+@property (nonatomic, assign) BOOL chromeHidden;
 @property (nonatomic, assign) BOOL showCinemaFullButton;
 @property (nonatomic, assign) BOOL dualSplitMode;
 @property (nonatomic, assign) BOOL liveDragPreview;
@@ -35,6 +36,7 @@
 - (instancetype)initWithSide:(CPSPaneSide)side;
 - (void)loadApplicationWithBundleID:(NSString *)bundleID displayName:(NSString *)displayName;
 - (void)updateFrame:(CGRect)frame;
+- (void)setChromeHidden:(BOOL)hidden animated:(BOOL)animated;
 - (void)setCinemaFullscreen:(BOOL)fullscreen zoomMode:(CPSCinemaZoomMode)zoomMode;
 - (void)toggleOrientation;
 - (void)toggleScalingMode;

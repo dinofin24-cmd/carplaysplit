@@ -106,6 +106,12 @@
                                                     get:^BOOL { return [CPSPreferences sharedInstance].dockEnabled; }
                                                     set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"dockEnabled"]; }];
 
+    CPSSettingRow *dockAutoHideRow = [CPSSettingRow switchRow:@"Tự động ẩn thanh Dock"
+                                                       symbol:@"rectangle.expand.vertical"
+                                                         tint:CPSOLEDSkyBlue()
+                                                          get:^BOOL { return [CPSPreferences sharedInstance].dockAutoHideEnabled; }
+                                                          set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"dockAutoHideEnabled"]; }];
+
     CPSSettingRow *dockPosRow = [CPSSettingRow segmentRow:@"Vị trí thanh Dock (mặc định: Trái)"
                                                    titles:@[@"Trái", @"Phải", @"Trên", @"Dưới"]
                                                       get:^NSInteger { return (NSInteger)[CPSPreferences sharedInstance].dockPosition; }
@@ -122,8 +128,8 @@
     }];
 
     CPSSettingSection *dockSec = [CPSSettingSection sectionWithHeader:@"THANH DOCK TÙY BIẾN (24H · ÂM LỊCH · NHIỆT ĐỘ)"
-                                                               footer:@"Hiển thị giờ 24h, ngày dương/âm lịch Việt Nam, trạng thái nhiệt iPhone (Mát / Ấm / Nóng), 4 app ghim và nút Home (chạm 1 lần thu gọn, ấn giữ mở bảng chọn app)."
-                                                                 rows:@[dockOnRow, dockPosRow, dockAppsRow]];
+                                                               footer:@"Hiển thị giờ 24h, ngày dương/âm lịch Việt Nam, nhiệt độ iPhone, 4 app ghim và nút Home. Khi bật Tự động ẩn, vuốt từ mép chỗ thanh Dock vào trong để hiện lại — màn hình ứng dụng sẽ tự lấp đầy khi Dock ẩn."
+                                                                 rows:@[dockOnRow, dockAutoHideRow, dockPosRow, dockAppsRow]];
 
     // Section 3: Xem trước nhanh
     CPSSettingRow *simRow = [CPSSettingRow actionRow:@"Bật Giả lập CarPlay (Ngang Toàn Màn Hình)"

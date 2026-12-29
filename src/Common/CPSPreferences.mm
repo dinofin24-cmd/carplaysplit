@@ -44,6 +44,7 @@
 
     // Customizable 4-Position Dock (Default: Left vertical + 4 popular driving apps)
     _dockEnabled = YES;
+    _dockAutoHideEnabled = NO;
     _dockPosition = CPSDockPositionLeft;
     _dockBundleIDs = @[
         @"vn.vietmap.live",
@@ -113,6 +114,7 @@
         if (d[@"cinemaFullscreenEnabled"] != nil) _cinemaFullscreenEnabled = [d[@"cinemaFullscreenEnabled"] boolValue];
 
         if (d[@"dockEnabled"] != nil) _dockEnabled = [d[@"dockEnabled"] boolValue];
+        if (d[@"dockAutoHideEnabled"] != nil) _dockAutoHideEnabled = [d[@"dockAutoHideEnabled"] boolValue];
         if (d[@"dockPosition"] != nil) {
             NSInteger pos = [d[@"dockPosition"] integerValue];
             _dockPosition = (pos >= 0 && pos <= 3) ? (CPSDockPosition)pos : CPSDockPositionLeft;
@@ -179,6 +181,7 @@
             @"onCarKeyboardEnabled": @(self.onCarKeyboardEnabled),
             @"cinemaFullscreenEnabled": @(self.cinemaFullscreenEnabled),
             @"dockEnabled": @(self.dockEnabled),
+            @"dockAutoHideEnabled": @(self.dockAutoHideEnabled),
             @"dockPosition": @(self.dockPosition),
             @"dockBundleIDs": self.dockBundleIDs ?: @[],
             @"hudEnabled": @(self.hudEnabled),

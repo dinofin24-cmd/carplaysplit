@@ -41,11 +41,15 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 @interface CPSPassthroughCanvas : UIView
 @property (nonatomic, copy) BOOL (^shouldInterceptPoint)(CGPoint pt);
+@property (nonatomic, copy) void (^onTouchDetected)(void);
 @property (nonatomic, assign) BOOL fullScreenOpaque;
 @end
 
 @implementation CPSPassthroughCanvas
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (event && self.onTouchDetected) {
+        self.onTouchDetected();
+    }
     if (self.shouldInterceptPoint && !self.shouldInterceptPoint(point)) return nil;
     UIView *hit = [super hitTest:point withEvent:event];
     if (self.fullScreenOpaque) return hit ?: self;
@@ -105,9 +109,17 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIView *layoutMenuView;
 @property (nonatomic, strong) UIVisualEffectView *layoutMenuBlur;
 @property (nonatomic, strong) UIButton *layoutHybridBtn;
+@property (nonatomic, strong) UIButton *layoutDualBtn;
 @property (nonatomic, strong) UIButton *layoutSingleBtn;
 @property (nonatomic, assign) BOOL layoutMenuVisible;
 @property (nonatomic, strong) NSTimer *layoutMenuAutoHideTimer;
+@property (nonatomic, assign) BOOL chromeControlsVisible;
+@property (nonatomic, strong) NSTimer *chromeAutoHideTimer;
+@property (nonatomic, assign) NSTimeInterval lastTouchNotifyTS;
+@property (nonatomic, assign) BOOL dockAutoHidden;
+@property (nonatomic, strong) NSTimer *dockAutoHideTimer;
+@property (nonatomic, strong) UIView *dockEdgeRevealStrip;
+@property (nonatomic, strong) UIView *dockEdgeHandlePill;
 @property (nonatomic, strong) UIButton *debugCloseButton;
 @property (nonatomic, strong) CPSAppPickerView *appPickerView;
 @property (nonatomic, assign) BOOL pickerVisible;
@@ -223,6 +235,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _canvasView.opaque = self.isDebugMainScreen;
     _canvasView.fullScreenOpaque = self.isDebugMainScreen;
     _canvasView.shouldInterceptPoint = ^BOOL(CGPoint pt) { return [weakSelf shouldInterceptPoint:pt]; };
+    _canvasView.onTouchDetected = ^{ [weakSelf handleAnyScreenTouch]; };
+    _chromeControlsVisible = YES;
     [hostView addSubview:_canvasView];
 
     _leftPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideLeft];
@@ -302,7 +316,25 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     // Customizable 4-Position Dock (Default: Left vertical)
     _dockView = [[CPSCustomDockView alloc] initWithFrame:CGRectZero];
     _dockView.delegate = self;
+    UIPanGestureRecognizer *dockDismissPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockDismissPan:)];
+    [_dockView addGestureRecognizer:dockDismissPan];
     [_canvasView addSubview:_dockView];
+
+    // Edge-swipe reveal strip (ONLY visible when Dock Auto-Hide is active & Dock is tucked away)
+    _dockEdgeRevealStrip = [[UIView alloc] initWithFrame:CGRectZero];
+    _dockEdgeRevealStrip.backgroundColor = [UIColor clearColor];
+    _dockEdgeRevealStrip.hidden = YES;
+    _dockEdgeHandlePill = [[UIView alloc] initWithFrame:CGRectZero];
+    _dockEdgeHandlePill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.46];
+    _dockEdgeHandlePill.layer.borderWidth = 0.7;
+    _dockEdgeHandlePill.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.42].CGColor;
+    _dockEdgeHandlePill.userInteractionEnabled = NO;
+    [_dockEdgeRevealStrip addSubview:_dockEdgeHandlePill];
+    UIPanGestureRecognizer *edgePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockEdgePan:)];
+    [_dockEdgeRevealStrip addGestureRecognizer:edgePan];
+    UITapGestureRecognizer *edgeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockEdgeTap)];
+    [_dockEdgeRevealStrip addGestureRecognizer:edgeTap];
+    [_canvasView addSubview:_dockEdgeRevealStrip];
 
     // Glass-Pill Traffic Alert HUD (Visible on both CarPlay Home & Split screens)
     _trafficHUDView = [[CPSTrafficHUDView alloc] initWithFrame:CGRectZero];
@@ -325,7 +357,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _floatingPill.frame = CGRectMake(MAX(8.0, (b.size.width - 38.0) / 2.0), MAX(8.0, b.size.height - 40.0), 38.0, 32.0);
     [_canvasView addSubview:_floatingPill];
 
-    // Top-center "Bố cục" pill button (lets user switch cleanly between Hybrid and 1 Màn anytime)
+    // Top-center "Bố cục" pill button (auto-hides after inactivity, reveals on screen touch)
     _layoutButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIImageSymbolConfiguration *layCfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold];
     [_layoutButton setImage:[UIImage systemImageNamed:@"rectangle.split.2x1.fill" withConfiguration:layCfg] forState:UIControlStateNormal];
@@ -347,7 +379,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_layoutMenuBackdrop addTarget:self action:@selector(dismissLayoutMenu) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_layoutMenuBackdrop];
 
-    // Floating glass selector menu: [ Hybrid | 1 Màn ]
+    // Floating glass selector menu: [ Hybrid | Chia đôi | 1 Màn ]
     _layoutMenuView = [[UIView alloc] initWithFrame:CGRectZero];
     _layoutMenuView.clipsToBounds = YES;
     _layoutMenuView.layer.cornerRadius = 14.0;
@@ -359,20 +391,35 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _layoutMenuBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     [_layoutMenuView addSubview:_layoutMenuBlur];
 
-    UIImageSymbolConfiguration *optCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightBold];
+    UIImageSymbolConfiguration *optCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.5 weight:UIImageSymbolWeightBold];
     _layoutHybridBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_layoutHybridBtn setImage:[UIImage systemImageNamed:@"rectangle.lefthalf.inset.filled" withConfiguration:optCfg] forState:UIControlStateNormal];
     [_layoutHybridBtn setTitle:@" Hybrid" forState:UIControlStateNormal];
-    _layoutHybridBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    _layoutHybridBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    _layoutHybridBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _layoutHybridBtn.titleLabel.minimumScaleFactor = 0.80;
     _layoutHybridBtn.layer.cornerRadius = 10.0;
     _layoutHybridBtn.clipsToBounds = YES;
     [_layoutHybridBtn addTarget:self action:@selector(handleSelectHybridLayout) forControlEvents:UIControlEventTouchUpInside];
     [_layoutMenuView addSubview:_layoutHybridBtn];
 
+    _layoutDualBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_layoutDualBtn setImage:[UIImage systemImageNamed:@"rectangle.split.2x1.fill" withConfiguration:optCfg] forState:UIControlStateNormal];
+    [_layoutDualBtn setTitle:@" Chia đôi" forState:UIControlStateNormal];
+    _layoutDualBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    _layoutDualBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _layoutDualBtn.titleLabel.minimumScaleFactor = 0.80;
+    _layoutDualBtn.layer.cornerRadius = 10.0;
+    _layoutDualBtn.clipsToBounds = YES;
+    [_layoutDualBtn addTarget:self action:@selector(handleSelectDualLayout) forControlEvents:UIControlEventTouchUpInside];
+    [_layoutMenuView addSubview:_layoutDualBtn];
+
     _layoutSingleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_layoutSingleBtn setImage:[UIImage systemImageNamed:@"rectangle.fill" withConfiguration:optCfg] forState:UIControlStateNormal];
     [_layoutSingleBtn setTitle:@" 1 Màn" forState:UIControlStateNormal];
-    _layoutSingleBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    _layoutSingleBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    _layoutSingleBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _layoutSingleBtn.titleLabel.minimumScaleFactor = 0.80;
     _layoutSingleBtn.layer.cornerRadius = 10.0;
     _layoutSingleBtn.clipsToBounds = YES;
     [_layoutSingleBtn addTarget:self action:@selector(handleSelectSingleLayout) forControlEvents:UIControlEventTouchUpInside];
@@ -432,8 +479,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.pickerVisible) return YES;
     if (self.layoutMenuVisible) return YES;
     if (self.keyboardVisible && CGRectContainsPoint(self.keyboardView.frame, pt)) return YES;
-    if (!self.dockView.hidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
-    if (!self.layoutButton.hidden && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
+    if (!self.dockEdgeRevealStrip.hidden && CGRectContainsPoint(self.dockEdgeRevealStrip.frame, pt)) return YES;
+    if (!self.dockView.hidden && !self.dockAutoHidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
+    if (!self.layoutButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
     if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
     if (!self.floatingPill.hidden && CGRectContainsPoint(CGRectInset(self.floatingPill.frame, -6.0, -6.0), pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
@@ -475,6 +523,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self.dockView reloadPinnedAppsFromPreferences];
     [self.dockView refreshClockAndThermal];
     self.trafficHUDView.configuredSource = prefs.hudSource;
+    if (!prefs.dockEnabled || !prefs.dockAutoHideEnabled) {
+        [self.dockAutoHideTimer invalidate];
+        self.dockAutoHideTimer = nil;
+        self.dockAutoHidden = NO;
+    } else if (!self.dockAutoHidden) {
+        [self scheduleDockAutoHideAfter:4.5];
+    }
     [self relayoutAnimated:NO];
 }
 
@@ -490,31 +545,40 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     CGFloat thick = [CPSCustomDockView preferredThicknessForPosition:pos containerBounds:full];
     CGFloat pad = 2.0;
     CGRect df = CGRectZero;
+    CGRect offDF = CGRectZero;
     CGRect usable = full;
 
     switch (pos) {
         case CPSDockPositionLeft:
             df = CGRectMake(full.origin.x + pad, full.origin.y + pad, thick, MAX(40.0, full.size.height - pad * 2.0));
+            offDF = CGRectMake(full.origin.x - thick - pad * 2.0, df.origin.y, df.size.width, df.size.height);
             usable = CGRectMake(CGRectGetMaxX(df) + pad, full.origin.y,
                                 MAX(120.0, full.size.width - thick - pad * 2.0), full.size.height);
             break;
         case CPSDockPositionRight:
             df = CGRectMake(CGRectGetMaxX(full) - thick - pad, full.origin.y + pad, thick, MAX(40.0, full.size.height - pad * 2.0));
+            offDF = CGRectMake(CGRectGetMaxX(full) + pad * 2.0, df.origin.y, df.size.width, df.size.height);
             usable = CGRectMake(full.origin.x, full.origin.y,
                                 MAX(120.0, full.size.width - thick - pad * 2.0), full.size.height);
             break;
         case CPSDockPositionTop:
             df = CGRectMake(full.origin.x + pad, full.origin.y + pad, MAX(120.0, full.size.width - pad * 2.0), thick);
+            offDF = CGRectMake(df.origin.x, full.origin.y - thick - pad * 2.0, df.size.width, df.size.height);
             usable = CGRectMake(full.origin.x, CGRectGetMaxY(df) + pad,
                                 full.size.width, MAX(100.0, full.size.height - thick - pad * 2.0));
             break;
         case CPSDockPositionBottom:
             df = CGRectMake(full.origin.x + pad, CGRectGetMaxY(full) - thick - pad, MAX(120.0, full.size.width - pad * 2.0), thick);
+            offDF = CGRectMake(df.origin.x, CGRectGetMaxY(full) + pad * 2.0, df.size.width, df.size.height);
             usable = CGRectMake(full.origin.x, full.origin.y,
                                 full.size.width, MAX(100.0, full.size.height - thick - pad * 2.0));
             break;
     }
 
+    if (prefs.dockAutoHideEnabled && self.dockAutoHidden) {
+        if (dockFrameOut) *dockFrameOut = offDF;
+        return full;
+    }
     if (dockFrameOut) *dockFrameOut = df;
     return usable;
 }
@@ -540,12 +604,56 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
         self.leftPane.topRightButtonExtraRightInset = 0.0;
         self.rightPane.topRightButtonExtraRightInset = 0.0;
+        self.leftPane.chromeHidden = !self.chromeControlsVisible;
+        self.rightPane.chromeHidden = !self.chromeControlsVisible;
 
         BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
+        BOOL dockIsAutoHidden = (showDock && prefs.dockAutoHideEnabled && self.dockAutoHidden);
         self.dockView.hidden = !showDock;
         if (showDock) {
             self.dockView.dockPosition = prefs.dockPosition;
             self.dockView.frame = dockF;
+            self.dockView.alpha = dockIsAutoHidden ? 0.0 : 1.0;
+            self.dockView.userInteractionEnabled = !dockIsAutoHidden;
+        }
+
+        // Edge-swipe reveal zone along active Dock edge ONLY when Dock is auto-hidden
+        self.dockEdgeRevealStrip.hidden = !dockIsAutoHidden;
+        if (dockIsAutoHidden) {
+            CGFloat stripThick = 24.0;
+            CGFloat pillThick = 4.0;
+            CGFloat pillLen = 46.0;
+            CGRect sf = CGRectZero;
+            CGRect pf = CGRectZero;
+            switch (prefs.dockPosition) {
+                case CPSDockPositionLeft: {
+                    CGFloat h = MAX(80.0, full.size.height * 0.74);
+                    sf = CGRectMake(full.origin.x, full.origin.y + (full.size.height - h) * 0.5, stripThick, h);
+                    pf = CGRectMake(3.0, (h - pillLen) * 0.5, pillThick, pillLen);
+                    break;
+                }
+                case CPSDockPositionRight: {
+                    CGFloat h = MAX(80.0, full.size.height * 0.74);
+                    sf = CGRectMake(CGRectGetMaxX(full) - stripThick, full.origin.y + (full.size.height - h) * 0.5, stripThick, h);
+                    pf = CGRectMake(stripThick - pillThick - 3.0, (h - pillLen) * 0.5, pillThick, pillLen);
+                    break;
+                }
+                case CPSDockPositionTop: {
+                    CGFloat w = MAX(100.0, full.size.width * 0.60);
+                    sf = CGRectMake(full.origin.x + (full.size.width - w) * 0.5, full.origin.y, w, stripThick);
+                    pf = CGRectMake((w - pillLen) * 0.5, 3.0, pillLen, pillThick);
+                    break;
+                }
+                case CPSDockPositionBottom: {
+                    CGFloat w = MAX(100.0, full.size.width * 0.60);
+                    sf = CGRectMake(full.origin.x + (full.size.width - w) * 0.5, CGRectGetMaxY(full) - stripThick, w, stripThick);
+                    pf = CGRectMake((w - pillLen) * 0.5, stripThick - pillThick - 3.0, pillLen, pillThick);
+                    break;
+                }
+            }
+            self.dockEdgeRevealStrip.frame = sf;
+            self.dockEdgeHandlePill.frame = pf;
+            self.dockEdgeHandlePill.layer.cornerRadius = pillThick * 0.5;
         }
 
         BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
@@ -628,9 +736,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.rightPane updateFrame:rightF];
         }
 
-        // Top-center "Bố cục" pill button & floating glass menu (Hybrid / 1 Màn)
+        // Top-center "Bố cục" pill button & floating glass menu (Hybrid / Chia đôi / 1 Màn)
         BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
         self.layoutButton.hidden = !showLayoutBtn;
+        self.layoutButton.alpha = (showLayoutBtn && self.chromeControlsVisible) ? 1.0 : 0.0;
+        self.layoutButton.userInteractionEnabled = (showLayoutBtn && self.chromeControlsVisible);
         BOOL compactLayoutBtn = (MIN(usable.size.width, usable.size.height) < 300.0);
         CGFloat lbW = compactLayoutBtn ? 76.0 : 86.0;
         CGFloat lbH = compactLayoutBtn ? 22.0 : 25.0;
@@ -641,7 +751,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.layoutButton.titleLabel.font = [UIFont systemFontOfSize:(compactLayoutBtn ? 10.0 : 11.0) weight:UIFontWeightBold];
 
         self.layoutMenuBackdrop.frame = self.canvasView.bounds;
-        CGFloat menuW = 204.0;
+        CGFloat menuW = MIN(MAX(222.0, usable.size.width - 12.0), 296.0);
         CGFloat menuH = 46.0;
         CGFloat menuX = round(CGRectGetMidX(self.layoutButton.frame) - menuW * 0.5);
         menuX = MIN(MAX(menuX, usable.origin.x + 6.0), MAX(usable.origin.x + 6.0, CGRectGetMaxX(usable) - menuW - 6.0));
@@ -649,11 +759,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.layoutMenuView.frame = CGRectMake(menuX, menuY, menuW, menuH);
         self.layoutMenuBlur.frame = self.layoutMenuView.bounds;
         CGFloat btnInset = 6.0;
-        CGFloat btnGap = 6.0;
-        CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap) * 0.5);
+        CGFloat btnGap = 5.0;
+        CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap * 2.0) / 3.0);
         CGFloat optH = menuH - btnInset * 2.0;
         self.layoutHybridBtn.frame = CGRectMake(btnInset, btnInset, optW, optH);
-        self.layoutSingleBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, optH);
+        self.layoutDualBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, optH);
+        self.layoutSingleBtn.frame = CGRectMake(btnInset + (optW + btnGap) * 2.0, btnInset, optW, optH);
         [self updateLayoutMenuSelectionStyles];
 
         // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
@@ -699,7 +810,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Panes -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        // Z-ordering: Panes -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        if (dockIsAutoHidden) [self.canvasView bringSubviewToFront:self.dockEdgeRevealStrip];
         if (showDock) [self.canvasView bringSubviewToFront:self.dockView];
         if (showHUD) [self.canvasView bringSubviewToFront:self.trafficHUDView];
         if (showFallbackPill) [self.canvasView bringSubviewToFront:self.floatingPill];
@@ -715,9 +827,139 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     };
 
     if (animated) {
-        [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:apply completion:nil];
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:apply completion:nil];
     } else {
         apply();
+    }
+}
+
+#pragma mark - Auto-Hide Chrome Controls ("Bố cục" & "Đổi app") & Auto-Hide Edge-Swipe Dock
+
+- (void)handleAnyScreenTouch {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (self.chromeControlsVisible && (now - self.lastTouchNotifyTS) < 0.30) {
+        return;
+    }
+    self.lastTouchNotifyTS = now;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf revealChromeControlsAnimated:YES];
+    });
+}
+
+- (void)revealChromeControlsAnimated:(BOOL)animated {
+    [self setChromeControlsVisible:YES animated:animated];
+    [self scheduleChromeAutoHideAfter:4.0];
+}
+
+- (void)setChromeControlsVisible:(BOOL)visible animated:(BOOL)animated {
+    _chromeControlsVisible = visible;
+    BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
+    self.layoutButton.userInteractionEnabled = (showLayoutBtn && visible);
+    CGFloat targetAlpha = (showLayoutBtn && visible) ? 1.0 : 0.0;
+
+    if (animated) {
+        [UIView animateWithDuration:(visible ? 0.18 : 0.26)
+                              delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.layoutButton.alpha = targetAlpha;
+        } completion:nil];
+    } else {
+        self.layoutButton.alpha = targetAlpha;
+    }
+
+    [self.leftPane setChromeHidden:!visible animated:animated];
+    [self.rightPane setChromeHidden:!visible animated:animated];
+}
+
+- (void)scheduleChromeAutoHideAfter:(NSTimeInterval)delay {
+    [self.chromeAutoHideTimer invalidate];
+    self.chromeAutoHideTimer = nil;
+    if (self.layoutMenuVisible || self.pickerVisible) return;
+    __weak typeof(self) weakSelf = self;
+    self.chromeAutoHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *t) {
+        if (!weakSelf || weakSelf.layoutMenuVisible || weakSelf.pickerVisible) return;
+        [weakSelf setChromeControlsVisible:NO animated:YES];
+    }];
+}
+
+- (void)scheduleDockAutoHideAfter:(NSTimeInterval)delay {
+    [self.dockAutoHideTimer invalidate];
+    self.dockAutoHideTimer = nil;
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.dockEnabled || !prefs.dockAutoHideEnabled || self.cinemaFullscreenActive) return;
+    if (self.layoutMenuVisible || self.pickerVisible) return;
+    __weak typeof(self) weakSelf = self;
+    self.dockAutoHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *t) {
+        if (!weakSelf) return;
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        if (!p.dockEnabled || !p.dockAutoHideEnabled || weakSelf.cinemaFullscreenActive) return;
+        if (weakSelf.layoutMenuVisible || weakSelf.pickerVisible) return;
+        [weakSelf setDockAutoHidden:YES animated:YES];
+    }];
+}
+
+- (void)setDockAutoHidden:(BOOL)hidden animated:(BOOL)animated {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (hidden && (!prefs.dockEnabled || !prefs.dockAutoHideEnabled)) {
+        hidden = NO;
+    }
+    if (self.dockAutoHidden == hidden) {
+        if (!hidden && prefs.dockAutoHideEnabled) {
+            [self scheduleDockAutoHideAfter:4.5];
+        }
+        return;
+    }
+    self.dockAutoHidden = hidden;
+    if (hidden) {
+        [self.dockAutoHideTimer invalidate];
+        self.dockAutoHideTimer = nil;
+    } else if (prefs.dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:4.5];
+    }
+    [self relayoutAnimated:animated];
+}
+
+- (void)handleDockEdgeTap {
+    if (self.dockAutoHidden) {
+        [self setDockAutoHidden:NO animated:YES];
+    }
+}
+
+- (void)handleDockEdgePan:(UIPanGestureRecognizer *)pan {
+    if (!self.dockAutoHidden) return;
+    if (pan.state != UIGestureRecognizerStateChanged && pan.state != UIGestureRecognizerStateEnded) return;
+    CGPoint tr = [pan translationInView:self.canvasView];
+    CPSDockPosition pos = [CPSPreferences sharedInstance].dockPosition;
+    BOOL inward = NO;
+    switch (pos) {
+        case CPSDockPositionLeft:   inward = (tr.x >= 18.0); break;
+        case CPSDockPositionRight:  inward = (tr.x <= -18.0); break;
+        case CPSDockPositionTop:    inward = (tr.y >= 18.0); break;
+        case CPSDockPositionBottom: inward = (tr.y <= -18.0); break;
+    }
+    if (inward) {
+        [pan setTranslation:CGPointZero inView:self.canvasView];
+        [self setDockAutoHidden:NO animated:YES];
+    }
+}
+
+- (void)handleDockDismissPan:(UIPanGestureRecognizer *)pan {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.dockAutoHideEnabled || self.dockAutoHidden) return;
+    if (pan.state != UIGestureRecognizerStateChanged && pan.state != UIGestureRecognizerStateEnded) return;
+    CGPoint tr = [pan translationInView:self.canvasView];
+    BOOL outward = NO;
+    switch (prefs.dockPosition) {
+        case CPSDockPositionLeft:   outward = (tr.x <= -18.0); break;
+        case CPSDockPositionRight:  outward = (tr.x >= 18.0); break;
+        case CPSDockPositionTop:    outward = (tr.y <= -18.0); break;
+        case CPSDockPositionBottom: outward = (tr.y >= 18.0); break;
+    }
+    if (outward) {
+        [pan setTranslation:CGPointZero inView:self.canvasView];
+        [self setDockAutoHidden:YES animated:YES];
     }
 }
 
@@ -730,11 +972,19 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         [self syncDebugLandscapeCanvasLayout];
     }
     [self relayoutAnimated:NO];
+    [self revealChromeControlsAnimated:NO];
+    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:4.5];
+    }
 }
 
 - (void)hideAndDestroy {
     [self.layoutMenuAutoHideTimer invalidate];
     self.layoutMenuAutoHideTimer = nil;
+    [self.chromeAutoHideTimer invalidate];
+    self.chromeAutoHideTimer = nil;
+    [self.dockAutoHideTimer invalidate];
+    self.dockAutoHideTimer = nil;
     [self dismissLayoutMenu];
     [self hideKeyboard];
     [self.dockView stopTimers];
@@ -765,6 +1015,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     BOOL isHybridActive = (self.layoutMode == CPSLayoutModeHybridLeftNative) ||
                           (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative);
+    BOOL isDualActive   = (self.layoutMode == CPSLayoutModeDualSplit) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeDualSplit);
     BOOL isSingleActive = (self.layoutMode == CPSLayoutModeSingle) ||
                           (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeSingle);
 
@@ -776,6 +1028,16 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.layoutHybridBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
         [self.layoutHybridBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
         self.layoutHybridBtn.tintColor = [UIColor colorWithRed:0.32 green:0.90 blue:0.70 alpha:0.95];
+    }
+
+    if (isDualActive) {
+        self.layoutDualBtn.backgroundColor = [UIColor colorWithRed:0.42 green:0.34 blue:0.94 alpha:0.94];
+        [self.layoutDualBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.layoutDualBtn.tintColor = [UIColor whiteColor];
+    } else {
+        self.layoutDualBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [self.layoutDualBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
+        self.layoutDualBtn.tintColor = [UIColor colorWithRed:0.68 green:0.60 blue:1.0 alpha:0.95];
     }
 
     if (isSingleActive) {
@@ -808,7 +1070,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)presentLayoutMenu {
     if (self.pickerVisible) [self dismissAppPicker];
     if (self.keyboardVisible) [self hideKeyboard];
+    [self.chromeAutoHideTimer invalidate];
+    self.chromeAutoHideTimer = nil;
+    [self.dockAutoHideTimer invalidate];
+    self.dockAutoHideTimer = nil;
     self.layoutMenuVisible = YES;
+    [self setChromeControlsVisible:YES animated:NO];
     [self updateLayoutMenuSelectionStyles];
     self.layoutMenuBackdrop.hidden = NO;
     self.layoutMenuView.hidden = NO;
@@ -846,12 +1113,23 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.layoutMenuView.transform = CGAffineTransformIdentity;
         }
     }];
+    [self scheduleChromeAutoHideAfter:4.0];
+    if (!self.dockAutoHidden && [CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:4.5];
+    }
 }
 
 - (void)handleSelectHybridLayout {
     [self dismissLayoutMenu];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
         [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeHybridLeftNative];
+    }
+}
+
+- (void)handleSelectDualLayout {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
+        [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeDualSplit];
     }
 }
 
@@ -864,6 +1142,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target {
     [self dismissLayoutMenu];
+    [self.chromeAutoHideTimer invalidate];
+    self.chromeAutoHideTimer = nil;
+    [self.dockAutoHideTimer invalidate];
+    self.dockAutoHideTimer = nil;
     self.appPickerView.selectedTarget = target;
     [self.appPickerView reloadInstalledApps];
     self.pickerVisible = YES;
@@ -885,6 +1167,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     } completion:^(__unused BOOL f) {
         if (!self.pickerVisible) self.appPickerView.hidden = YES;
     }];
+    [self revealChromeControlsAnimated:YES];
+    if (!self.dockAutoHidden && [CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:3.5];
+    }
 }
 
 - (void)showKeyboardForBundleID:(NSString *)bundleID appName:(NSString *)appName previewText:(NSString *)text {
@@ -1029,6 +1315,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didTapDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didTapDockAppBundleID:bundleID displayName:displayName];
     }
+    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:3.0];
+    }
 }
 
 - (void)dockView:(CPSCustomDockView *)dock didLongPressAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
@@ -1036,6 +1325,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.pickerVisible) [self dismissAppPicker];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didLongPressDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didLongPressDockAppBundleID:bundleID displayName:displayName];
+    }
+    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:3.0];
     }
 }
 
@@ -1045,6 +1337,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.keyboardVisible) [self hideKeyboard];
     if ([self.delegate respondsToSelector:@selector(splitRootWindowDidTapDockHome:)]) {
         [self.delegate splitRootWindowDidTapDockHome:self];
+    }
+    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+        [self scheduleDockAutoHideAfter:3.5];
     }
 }
 

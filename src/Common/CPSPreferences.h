@@ -44,6 +44,7 @@
 
 // Customizable 4-Position Dock (Default: Left vertical)
 @property (nonatomic, assign) BOOL dockEnabled;                        // YES
+@property (nonatomic, assign) BOOL dockAutoHideEnabled;                // NO (swipe from dock edge to reveal, screen fills space when hidden)
 @property (nonatomic, assign) CPSDockPosition dockPosition;            // CPSDockPositionLeft
 @property (nonatomic, copy) NSArray<NSString *> *dockBundleIDs;        // 4 user-chosen pinned apps
 

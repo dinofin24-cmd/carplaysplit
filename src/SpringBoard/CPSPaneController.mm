@@ -131,8 +131,10 @@
 
     self.contentContainer.frame = CGRectMake(0, 0, w, h);
 
-    // Single Switch App button pinned at top-right corner of the pane
+    // Single Switch App button pinned at top-right corner of the pane (auto-hides until screen touch)
     self.switchButton.hidden = self.headerHidden;
+    self.switchButton.alpha = (!self.headerHidden && !self.chromeHidden) ? 1.0 : 0.0;
+    self.switchButton.userInteractionEnabled = (!self.headerHidden && !self.chromeHidden);
     if (!self.headerHidden && w > 24.0 && h > 24.0) {
         BOOL compact = (MIN(w, h) < 260.0);
         CGFloat btnSz = compact ? 26.0 : 30.0;
@@ -161,6 +163,29 @@
                                        orientation:self.orientation
                                          zoomScale:self.zoomScale
                                        scalingMode:self.scalingMode];
+    }
+}
+
+- (void)setChromeHidden:(BOOL)hidden animated:(BOOL)animated {
+    _chromeHidden = hidden;
+    if (self.headerHidden) {
+        self.switchButton.hidden = YES;
+        self.switchButton.alpha = 0.0;
+        self.switchButton.userInteractionEnabled = NO;
+        return;
+    }
+    self.switchButton.hidden = NO;
+    self.switchButton.userInteractionEnabled = !hidden;
+    CGFloat targetAlpha = hidden ? 0.0 : 1.0;
+    if (animated) {
+        [UIView animateWithDuration:(hidden ? 0.24 : 0.18)
+                              delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.switchButton.alpha = targetAlpha;
+        } completion:nil];
+    } else {
+        self.switchButton.alpha = targetAlpha;
     }
 }
 
