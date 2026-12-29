@@ -108,6 +108,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIView *dividerGrip;
 @property (nonatomic, strong) UIButton *dividerSwapButton;
 @property (nonatomic, strong) UIButton *nativeSwitchButton;
+@property (nonatomic, strong) UIButton *nativeEmptyAddButton;
 @property (nonatomic, assign) BOOL isDraggingDivider;
 @property (nonatomic, copy) NSSet<NSString *> *nativeCarPlayBundleIDs;
 @property (nonatomic, strong) UIButton *floatingPill;
@@ -308,6 +309,22 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _nativeSwitchButton.hidden = YES;
     [_nativeSwitchButton addTarget:self action:@selector(handleNativeSwitchTap) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_nativeSwitchButton];
+
+    // Centered "+ Thêm App CarPlay gốc" pill shown on real CarPlay when the Native CarPlay half in Hybrid has no open app yet
+    _nativeEmptyAddButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_nativeEmptyAddButton setTitle:@"+ Thêm App CarPlay gốc" forState:UIControlStateNormal];
+    [_nativeEmptyAddButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _nativeEmptyAddButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    _nativeEmptyAddButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _nativeEmptyAddButton.titleLabel.minimumScaleFactor = 0.78;
+    _nativeEmptyAddButton.contentEdgeInsets = UIEdgeInsetsMake(0, 14.0, 0, 14.0);
+    _nativeEmptyAddButton.backgroundColor = [UIColor colorWithRed:0.06 green:0.56 blue:0.40 alpha:0.94];
+    _nativeEmptyAddButton.layer.borderWidth = 1.0;
+    _nativeEmptyAddButton.layer.borderColor = [UIColor colorWithRed:0.38 green:0.96 blue:0.76 alpha:0.78].CGColor;
+    _nativeEmptyAddButton.clipsToBounds = YES;
+    _nativeEmptyAddButton.hidden = YES;
+    [_nativeEmptyAddButton addTarget:self action:@selector(handleNativeSwitchTap) forControlEvents:UIControlEventTouchUpInside];
+    [_canvasView addSubview:_nativeEmptyAddButton];
 
     // Cinema Control Bar (visible only during 1-Screen Full-Screen Cinema mode)
     _cinemaBar = [[CPSCinemaControlBarView alloc] initWithFrame:_canvasView.bounds];
@@ -533,6 +550,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (!self.dockView.hidden && !self.dockAutoHidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
     if (!self.layoutButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
     if (!self.nativeSwitchButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.nativeSwitchButton.frame, -6.0, -6.0), pt)) return YES;
+    if (!self.nativeEmptyAddButton.hidden && CGRectContainsPoint(CGRectInset(self.nativeEmptyAddButton.frame, -6.0, -6.0), pt)) return YES;
     if (!self.dividerSwapButton.hidden && (self.chromeControlsVisible || self.isDraggingDivider) && CGRectContainsPoint(CGRectInset(self.dividerSwapButton.frame, -6.0, -6.0), pt)) return YES;
     if (!self.dividerView.hidden && (self.chromeControlsVisible || self.isDraggingDivider) && CGRectContainsPoint(self.dividerView.frame, pt)) return YES;
     if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
@@ -752,14 +770,20 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
         BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
         BOOL isHybrid = (self.layoutMode == CPSLayoutModeHybridLeftNative);
+        BOOL simHybrid = (isHybrid && self.isDebugMainScreen);
         BOOL showDivider = ((isDual || isHybrid) && !self.unifiedHomeVisible && !self.cinemaFullscreenActive);
-        BOOL showNativeSwitch = (isHybrid && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+        BOOL showNativeSwitch = (isHybrid && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+        BOOL showNativeEmptyAdd = (isHybrid && !self.isDebugMainScreen && !self.nativeCarPlayShowingApp && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
         BOOL divVisibleNow = (showDivider && !self.pickerVisible && (self.chromeControlsVisible || self.isDraggingDivider));
 
         self.leftPane.showCinemaFullButton = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.showCinemaFullButton = NO;
-        self.leftPane.dualSplitMode = isDual;
-        self.rightPane.dualSplitMode = isDual;
+        self.leftPane.dualSplitMode = (isDual || simHybrid);
+        self.rightPane.dualSplitMode = (isDual || simHybrid);
+        self.leftPane.hybridMode = isHybrid;
+        self.rightPane.hybridMode = isHybrid;
+        self.leftPane.hybridNativeRole = (simHybrid && !self.hybridNativeOnRight);
+        self.rightPane.hybridNativeRole = (simHybrid && self.hybridNativeOnRight);
 
         BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
         CGFloat splitX = usable.origin.x + round(usable.size.width * self.splitRatio);
@@ -797,14 +821,24 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
 
-            if (self.hybridNativeOnRight) {
-                // UI Phone Left (0pt seam), Native CarPlay Right
+            if (self.isDebugMainScreen) {
+                // Simulator Hybrid: render BOTH panes side-by-side (one with CarPlay gốc role + green "+ Thêm App CarPlay gốc", one with UI Phone role + blue "+ Thêm App UI Phone")
+                self.leftPane.view.hidden = NO;
+                self.rightPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
+                    self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                }
+                [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [self.leftPane updateFrame:leftF];
+                [self.rightPane updateFrame:rightF];
+            } else if (self.hybridNativeOnRight) {
+                // Real CarPlay Hybrid (swapped): UI Phone Left (0pt seam), Native CarPlay Right
                 self.leftPane.view.hidden = NO;
                 self.rightPane.view.hidden = YES;
                 [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                 [self.leftPane updateFrame:leftF];
             } else {
-                // Native CarPlay Left, UI Phone Right (0pt seam)
+                // Real CarPlay Hybrid (default): Native CarPlay Left, UI Phone Right (0pt seam)
                 self.leftPane.view.hidden = YES;
                 self.rightPane.view.hidden = NO;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
@@ -828,7 +862,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.rightPane updateFrame:rightF];
         }
 
-        // Floating Native CarPlay Switch App button at top-right of the Native CarPlay half in Hybrid mode
+        // Floating Native CarPlay Switch App button at top-right of the Native CarPlay half on real CarPlay
         self.nativeSwitchButton.hidden = !showNativeSwitch;
         if (showNativeSwitch) {
             CGRect natRect = self.hybridNativeOnRight ? rightF : leftF;
@@ -849,6 +883,24 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         } else {
             self.nativeSwitchButton.alpha = 0.0;
             self.nativeSwitchButton.userInteractionEnabled = NO;
+        }
+
+        // Centered "+ Thêm App CarPlay gốc" pill on real CarPlay when Native CarPlay half is empty
+        self.nativeEmptyAddButton.hidden = !showNativeEmptyAdd;
+        if (showNativeEmptyAdd) {
+            CGRect natRect = self.hybridNativeOnRight ? rightF : leftF;
+            CGFloat addW = MIN(MAX(152.0, natRect.size.width - 28.0), 202.0);
+            CGFloat addH = 38.0;
+            self.nativeEmptyAddButton.frame = CGRectMake(round(CGRectGetMidX(natRect) - addW * 0.5),
+                                                         round(CGRectGetMidY(natRect) - addH * 0.5),
+                                                         addW,
+                                                         addH);
+            self.nativeEmptyAddButton.layer.cornerRadius = addH * 0.5;
+            self.nativeEmptyAddButton.alpha = 1.0;
+            self.nativeEmptyAddButton.userInteractionEnabled = YES;
+        } else {
+            self.nativeEmptyAddButton.alpha = 0.0;
+            self.nativeEmptyAddButton.userInteractionEnabled = NO;
         }
 
         // Slim Auto-Hiding Floating Divider + Integrated ⇄ Swap Button (overlays splitX; 0pt gap when hidden!)
@@ -967,6 +1019,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.canvasView bringSubviewToFront:self.dividerView];
             [self.canvasView bringSubviewToFront:self.dividerSwapButton];
         }
+        if (showNativeEmptyAdd) [self.canvasView bringSubviewToFront:self.nativeEmptyAddButton];
         if (showNativeSwitch) [self.canvasView bringSubviewToFront:self.nativeSwitchButton];
         if (self.unifiedHomeVisible) [self.canvasView bringSubviewToFront:self.unifiedHomeView];
         if (dockIsAutoHidden) [self.canvasView bringSubviewToFront:self.dockEdgeRevealStrip];
@@ -1015,7 +1068,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
     BOOL isDualOrHybrid = (self.layoutMode == CPSLayoutModeHybridLeftNative || self.layoutMode == CPSLayoutModeDualSplit);
     BOOL showDivider = (isDualOrHybrid && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
-    BOOL showNativeBtn = (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+    BOOL showNativeBtn = (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
     BOOL divVis = showDivider && (visible || self.isDraggingDivider);
 
     self.layoutButton.userInteractionEnabled = (showLayoutBtn && visible);
@@ -1335,6 +1388,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.pickerVisible = YES;
     self.layoutButton.hidden = YES;
     self.nativeSwitchButton.hidden = YES;
+    self.nativeEmptyAddButton.hidden = YES;
     self.dividerView.alpha = 0.0;
     self.dividerView.userInteractionEnabled = NO;
     self.dividerSwapButton.alpha = 0.0;
@@ -1351,8 +1405,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (!self.cinemaFullscreenActive) {
         self.layoutButton.hidden = NO;
     }
-    if (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.unifiedHomeVisible && !self.cinemaFullscreenActive) {
+    if (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive) {
         self.nativeSwitchButton.hidden = NO;
+        self.nativeEmptyAddButton.hidden = self.nativeCarPlayShowingApp;
     }
     [UIView animateWithDuration:0.16 animations:^{
         self.appPickerView.alpha = 0.0;

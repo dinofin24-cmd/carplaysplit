@@ -30,6 +30,8 @@
 @property (nonatomic, assign) BOOL chromeHidden;
 @property (nonatomic, assign) BOOL showCinemaFullButton;
 @property (nonatomic, assign) BOOL dualSplitMode;
+@property (nonatomic, assign) BOOL hybridMode;
+@property (nonatomic, assign) BOOL hybridNativeRole;
 @property (nonatomic, assign) BOOL liveDragPreview;
 @property (nonatomic, assign) CGFloat topRightButtonExtraRightInset;
 

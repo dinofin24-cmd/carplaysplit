@@ -12,6 +12,7 @@
 - (void)ipcBridgeDidReceiveCarPlayScreenUnavailable;
 - (void)ipcBridgeDidReceiveCarPlayScreenReturn;
 - (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs;
+- (void)ipcBridgeDidReceiveNativeCarPlayShowingApp:(BOOL)showingApp;
 - (void)ipcBridgeDidReceiveNativeLaunchFailureForBundleID:(NSString *)bundleID;
 - (void)ipcBridgeDidReceiveKeyboardFocusForBundleID:(NSString *)bundleID previewText:(NSString *)text;
 - (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text;

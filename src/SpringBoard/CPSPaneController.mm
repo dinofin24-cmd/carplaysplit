@@ -52,11 +52,16 @@
     [_contentContainer addSubview:_statusLabel];
 
     _pickAppButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_pickAppButton setTitle:(_side == CPSPaneSideLeft) ? @"+ Chọn App Trái" : @"+ Chọn App Phải" forState:UIControlStateNormal];
-    [_pickAppButton setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
-    _pickAppButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
-    _pickAppButton.backgroundColor = [UIColor colorWithRed:0.14 green:0.80 blue:0.56 alpha:0.96];
-    _pickAppButton.layer.cornerRadius = 10.0;
+    [_pickAppButton setTitle:@"+ Thêm App UI Phone" forState:UIControlStateNormal];
+    [_pickAppButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _pickAppButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    _pickAppButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _pickAppButton.titleLabel.minimumScaleFactor = 0.78;
+    _pickAppButton.contentEdgeInsets = UIEdgeInsetsMake(0, 12.0, 0, 12.0);
+    _pickAppButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.54 blue:0.96 alpha:0.94];
+    _pickAppButton.layer.cornerRadius = 18.0;
+    _pickAppButton.layer.borderWidth = 1.0;
+    _pickAppButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
     [_pickAppButton addTarget:self action:@selector(handleSwitch) forControlEvents:UIControlEventTouchUpInside];
     [_contentContainer addSubview:_pickAppButton];
 
@@ -145,10 +150,16 @@
 
     CGFloat cw = self.contentContainer.bounds.size.width;
     CGFloat ch = self.contentContainer.bounds.size.height;
-    self.statusLabel.frame = CGRectMake(10.0, MAX(14.0, ch * 0.34), MAX(0, cw - 20.0), 36.0);
-    CGFloat pickW = MIN(MAX(112.0, cw - 28.0), 156.0);
-    self.pickAppButton.frame = CGRectMake((cw - pickW) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, pickW, 34.0);
-    self.retryButton.frame = CGRectMake((cw - 96.0) / 2.0, CGRectGetMaxY(self.statusLabel.frame) + 8.0, 96.0, 32.0);
+    CGFloat pickH = 36.0;
+    CGFloat labelH = 22.0;
+    CGFloat totalEmptyH = labelH + 10.0 + pickH;
+    CGFloat startY = MAX(20.0, floor((ch - totalEmptyH) * 0.5));
+    self.statusLabel.frame = CGRectMake(10.0, startY, MAX(0, cw - 20.0), labelH);
+    CGFloat pickW = MIN(MAX(148.0, cw - 26.0), 196.0);
+    self.pickAppButton.frame = CGRectMake(floor((cw - pickW) * 0.5), CGRectGetMaxY(self.statusLabel.frame) + 10.0, pickW, pickH);
+    self.pickAppButton.layer.cornerRadius = pickH * 0.5;
+    self.retryButton.frame = CGRectMake(floor((cw - 104.0) * 0.5), CGRectGetMaxY(self.statusLabel.frame) + 10.0, 104.0, 34.0);
+    [self applyRoleAppearance];
 
     if (self.sceneHost && self.sceneHost.isActive) {
         self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
@@ -159,6 +170,44 @@
                                        orientation:self.orientation
                                          zoomScale:self.zoomScale
                                        scalingMode:self.scalingMode];
+    }
+}
+
+- (void)setHybridMode:(BOOL)hybridMode {
+    if (_hybridMode == hybridMode) return;
+    _hybridMode = hybridMode;
+    [self applyRoleAppearance];
+}
+
+- (void)setHybridNativeRole:(BOOL)hybridNativeRole {
+    if (_hybridNativeRole == hybridNativeRole) return;
+    _hybridNativeRole = hybridNativeRole;
+    [self applyRoleAppearance];
+}
+
+- (void)applyRoleAppearance {
+    if (self.hybridMode && self.hybridNativeRole) {
+        self.switchButton.tintColor = [UIColor colorWithRed:0.34 green:0.96 blue:0.74 alpha:0.98];
+        self.switchButton.backgroundColor = [UIColor colorWithRed:0.04 green:0.12 blue:0.10 alpha:0.78];
+        self.switchButton.layer.borderColor = [UIColor colorWithRed:0.26 green:0.88 blue:0.64 alpha:0.68].CGColor;
+        self.pickAppButton.backgroundColor = [UIColor colorWithRed:0.08 green:0.64 blue:0.46 alpha:0.96];
+        self.pickAppButton.layer.borderColor = [UIColor colorWithRed:0.38 green:0.96 blue:0.74 alpha:0.78].CGColor;
+        [self.pickAppButton setTitle:@"+ Thêm App CarPlay gốc" forState:UIControlStateNormal];
+        if (!self.bundleIdentifier.length) {
+            self.statusLabel.text = @"Ô CarPlay gốc đang trống";
+        }
+    } else {
+        self.switchButton.tintColor = [UIColor colorWithRed:0.56 green:0.90 blue:1.0 alpha:0.98];
+        self.switchButton.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.13 alpha:0.74];
+        self.switchButton.layer.borderColor = [UIColor colorWithRed:0.42 green:0.76 blue:1.0 alpha:0.58].CGColor;
+        self.pickAppButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.52 blue:0.94 alpha:0.96];
+        self.pickAppButton.layer.borderColor = [UIColor colorWithRed:0.46 green:0.80 blue:1.0 alpha:0.72].CGColor;
+        [self.pickAppButton setTitle:@"+ Thêm App UI Phone" forState:UIControlStateNormal];
+        if (!self.bundleIdentifier.length) {
+            self.statusLabel.text = self.hybridMode
+                ? @"Ô UI Phone đang trống"
+                : ((self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống");
+        }
     }
 }
 
@@ -241,7 +290,7 @@
     self.statusLabel.hidden = NO;
     self.pickAppButton.hidden = NO;
     self.retryButton.hidden = YES;
-    self.statusLabel.text = (self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống";
+    [self applyRoleAppearance];
     [self.view bringSubviewToFront:self.switchButton];
 }
 

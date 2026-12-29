@@ -49,6 +49,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 
 @property (nonatomic, assign) CPSLayoutMode layoutMode;
 @property (nonatomic, assign) BOOL hybridNativeOnRight; // NO: Native CarPlay Left + UI Phone Right; YES: UI Phone Left + Native CarPlay Right
+@property (nonatomic, assign) BOOL nativeCarPlayShowingApp;
 @property (nonatomic, assign) BOOL unifiedHomeVisible;
 @property (nonatomic, assign) BOOL cinemaFullscreenActive;
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;

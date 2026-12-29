@@ -302,6 +302,16 @@ static CGRect CPSParseRectString(NSString *s) {
         return;
     }
 
+    if ([cmd isEqualToString:@"CP_NATIVE_STATE"] && parts.count >= 2) {
+        BOOL showing = [parts[1] boolValue];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveNativeCarPlayShowingApp:)]) {
+                [self.delegate ipcBridgeDidReceiveNativeCarPlayShowingApp:showing];
+            }
+        });
+        return;
+    }
+
     if ([cmd isEqualToString:@"CP_NATIVE_LAUNCH_FAIL"] && parts.count >= 2) {
         NSString *bid = parts[1];
         if (bid.length) {

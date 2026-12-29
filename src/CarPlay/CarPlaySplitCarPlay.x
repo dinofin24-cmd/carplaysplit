@@ -233,12 +233,16 @@ static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
         return;
     }
 
-    // Verify native transition took effect; if CarPlay did not switch to an app, notify SpringBoard to fall back cleanly
+    // Verify native transition took effect; notify SpringBoard of actual showingApp state
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id dashNow = gCurrentDashboard;
-        if (dashNow && !CPSSafeInvokeBool(dashNow, @"showingApp", YES)) {
-            CPSLog(@"CARPLAY", @"Native launch %@ did not enter showingApp -> signaling SpringBoard fallback", bundleID);
-            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_LAUNCH_FAIL|" stringByAppendingString:bundleID]);
+        if (dashNow) {
+            BOOL showing = CPSSafeInvokeBool(dashNow, @"showingApp", YES);
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"CP_NATIVE_STATE|%d", showing ? 1 : 0]);
+            if (!showing) {
+                CPSLog(@"CARPLAY", @"Native launch %@ did not enter showingApp -> signaling SpringBoard fallback", bundleID);
+                CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_LAUNCH_FAIL|" stringByAppendingString:bundleID]);
+            }
         }
     });
 }
@@ -452,6 +456,10 @@ static void CPSStartCarPlayUDPListener(void) {
                         gCPSHybridRatio = ratio;
                         gCPSHybridNativeOnRight = nativeRight;
                         CPSApplyHybridInsetsToRootVC();
+                        if (gCurrentDashboard) {
+                            BOOL showing = CPSSafeInvokeBool(gCurrentDashboard, @"showingApp", NO);
+                            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"CP_NATIVE_STATE|%d", showing ? 1 : 0]);
+                        }
                     });
                 }
             } else if ([msg hasPrefix:@"SB_DOCK_INSET|"]) {

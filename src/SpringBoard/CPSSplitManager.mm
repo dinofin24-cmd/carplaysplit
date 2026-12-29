@@ -616,6 +616,32 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (window.layoutMode == CPSLayoutModeHybridLeftNative) {
         // Full 2-way Hybrid swap: flip ENTIRE pane roles (Native CarPlay <-> UI Phone) while keeping splitRatio fixed!
         BOOL newNativeOnRight = !window.hybridNativeOnRight;
+
+        if (window.isDebugMainScreen) {
+            // Simulator Hybrid: swap BOTH running apps AND their CarPlay gốc / UI Phone roles cleanly
+            NSString *lID = [window.leftPane.bundleIdentifier copy];
+            NSString *lName = [window.leftPane.displayName copy];
+            NSString *rID = [window.rightPane.bundleIdentifier copy];
+            NSString *rName = [window.rightPane.displayName copy];
+
+            if (lID.length) [window.leftPane teardownKeepingForeground:YES];
+            if (rID.length) [window.rightPane teardownKeepingForeground:YES];
+
+            self.splitCollapsedToHome = NO;
+            window.unifiedHomeVisible = NO;
+            window.hybridNativeOnRight = newNativeOnRight;
+            [window relayoutAnimated:NO];
+
+            if (rID.length) [window.leftPane loadApplicationWithBundleID:rID displayName:rName];
+            if (lID.length) [window.rightPane loadApplicationWithBundleID:lID displayName:lName];
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"SWAP", @"Simulator Hybrid role swap -> Native=%@(%@), UIPhone=%@(%@) ratio=%.2f (kept)",
+                   newNativeOnRight ? @"RIGHT" : @"LEFT", newNativeOnRight ? (lID ?: @"empty") : (rID ?: @"empty"),
+                   newNativeOnRight ? @"LEFT" : @"RIGHT", newNativeOnRight ? (rID ?: @"empty") : (lID ?: @"empty"),
+                   window.splitRatio);
+            return;
+        }
+
         CPSPaneController *oldUIPane = window.hybridNativeOnRight ? window.leftPane : window.rightPane;
         CPSPaneController *newUIPane = newNativeOnRight ? window.leftPane : window.rightPane;
 
@@ -671,16 +697,27 @@ static float (*CPSGetBacklightFn(void))(void) {
     window.unifiedHomeVisible = NO;
 
     if (target == CPSPickerTargetHybridNative) {
-        // Launch chosen Native CarPlay app directly inside the Native CarPlay half without disturbing the UI Phone pane
         window.cinemaFullscreenActive = NO;
         window.layoutMode = CPSLayoutModeHybridLeftNative;
-        [window relayoutAnimated:NO];
-        if (!window.isDebugMainScreen) {
+        if (window.isDebugMainScreen) {
+            // Simulator Hybrid: host the chosen CarPlay gốc app inside the simulated Native CarPlay pane
+            CPSPaneController *natPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
+            CPSPaneController *uiPane = window.hybridNativeOnRight ? window.leftPane : window.rightPane;
+            if ([uiPane.bundleIdentifier isEqualToString:bundleID]) {
+                [uiPane teardown];
+            }
+            [window relayoutAnimated:NO];
+            [natPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            self.lastFocusedSide = natPane.side;
+        } else {
+            // Real CarPlay: launch natively inside CarPlayApp without disturbing the UI Phone pane
+            window.nativeCarPlayShowingApp = YES;
+            [window relayoutAnimated:NO];
             [[CPSIPCBridge sharedInstance] sendLaunchNativeAppToCarPlayApp:bundleID];
         }
         [self rebuildHostedSetAndSync];
-        CPSLog(@"HYBRID", @"Launched native CarPlay app %@ into %@ half",
-               bundleID, window.hybridNativeOnRight ? @"RIGHT" : @"LEFT");
+        CPSLog(@"HYBRID", @"Launched native CarPlay app %@ into %@ half (sim=%d)",
+               bundleID, window.hybridNativeOnRight ? @"RIGHT" : @"LEFT", window.isDebugMainScreen ? 1 : 0);
         return;
     }
 
@@ -694,8 +731,12 @@ static float (*CPSGetBacklightFn(void))(void) {
         case CPSPickerTargetHybridRight: {
             // Respect current Hybrid orientation: UI Phone sits on Right by default, or Left when swapped
             CPSPaneController *uiPane = window.hybridNativeOnRight ? window.leftPane : window.rightPane;
-            CPSPaneController *hiddenPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
-            [hiddenPane teardown];
+            CPSPaneController *otherPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
+            if (!window.isDebugMainScreen) {
+                [otherPane teardown];
+            } else if ([otherPane.bundleIdentifier isEqualToString:bundleID]) {
+                [otherPane teardown];
+            }
             window.cinemaFullscreenActive = NO;
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:NO];
@@ -766,10 +807,11 @@ static float (*CPSGetBacklightFn(void))(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         sFallbackNative = [NSSet setWithArray:@[
-            @"vn.vietmap.live", @"com.vietmap.live", @"com.google.Maps", @"com.waze.iphone",
+            @"vn.vietmap.live", @"com.vietmap.live", @"vn.gofa", @"com.gofa", @"com.google.Maps", @"com.waze.iphone",
             @"com.apple.Maps", @"com.apple.mobilephone", @"com.apple.MobileSMS", @"com.apple.Music",
             @"com.apple.mobilecal", @"com.apple.podcasts", @"com.apple.iBooks", @"com.apple.CarPlaySettings",
-            @"com.spotify.client", @"vn.com.vng.zingmp3", @"vn.com.vng.zalo"
+            @"com.spotify.client", @"com.google.ios.youtubemusic", @"vn.com.vng.zingmp3", @"vn.com.vng.zalo",
+            @"ph.telegra.Telegraph", @"net.whatsapp.WhatsApp"
         ]];
     });
     return [sFallbackNative containsObject:bundleID];
@@ -780,16 +822,26 @@ static float (*CPSGetBacklightFn(void))(void) {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
 
     if (window.unifiedHomeVisible || window.layoutMode == CPSLayoutModeOff) {
-        if (!window.isDebugMainScreen && [self isNativeCarPlayBundleID:bundleID]) {
+        BOOL isNat = [self isNativeCarPlayBundleID:bundleID];
+        if (!window.isDebugMainScreen && isNat) {
             [self splitRootWindow:window didTapUnifiedHomeAppBundleID:bundleID displayName:displayName isNativeCarPlay:YES];
             return;
         }
         window.unifiedHomeVisible = NO;
     }
 
-    // In Hybrid mode: Native CarPlay apps route to Native CarPlay half; UI Phone apps route to UI Phone half!
+    // In Hybrid mode (BOTH real CarPlay & Simulator): Native CarPlay apps route to Native half; UI Phone apps route to UI Phone half!
     if (window.layoutMode == CPSLayoutModeHybridLeftNative) {
-        if (!window.isDebugMainScreen && [self isNativeCarPlayBundleID:bundleID]) {
+        if ([self isNativeCarPlayBundleID:bundleID]) {
+            if (window.isDebugMainScreen) {
+                CPSPaneController *natPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
+                if ([natPane.bundleIdentifier isEqualToString:bundleID]) {
+                    [natPane.sceneHost setSceneFocused:YES];
+                    self.lastFocusedSide = natPane.side;
+                    [self rebuildHostedSetAndSync];
+                    return;
+                }
+            }
             [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetHybridNative];
             return;
         }
@@ -817,8 +869,11 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     if (window.layoutMode == CPSLayoutModeOff) {
         self.splitCollapsedToHome = NO;
-        if (!window.isDebugMainScreen && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
-            [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetHybridRight];
+        if (prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
+            CPSPickerTarget hTarget = [self isNativeCarPlayBundleID:bundleID]
+                ? CPSPickerTargetHybridNative
+                : CPSPickerTargetHybridRight;
+            [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:hTarget];
             return;
         }
         if (prefs.defaultLayoutMode == CPSLayoutModeSingle) {
@@ -900,36 +955,52 @@ static float (*CPSGetBacklightFn(void))(void) {
         [prefs save];
 
         CPSPaneController *targetUIPane = window.hybridNativeOnRight ? window.leftPane : window.rightPane;
-        CPSPaneController *otherPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
-        NSString *targetBid = [targetUIPane.bundleIdentifier copy];
-        NSString *otherBid = [otherPane.bundleIdentifier copy];
-        NSString *otherName = [otherPane.displayName copy];
+        CPSPaneController *natPane = window.hybridNativeOnRight ? window.rightPane : window.leftPane;
+        NSString *uiBid = [targetUIPane.bundleIdentifier copy];
+        NSString *natBid = [natPane.bundleIdentifier copy];
+        NSString *natName = [natPane.displayName copy];
 
-        if (targetBid.length > 0) {
-            if (otherBid.length > 0) {
-                [otherPane teardown];
+        if (window.isDebugMainScreen) {
+            // Simulator Hybrid: keep Native CarPlay apps in natPane and UI Phone apps in targetUIPane;
+            // any empty pane displays its centered "+ Thêm App ..." button cleanly!
+            window.layoutMode = CPSLayoutModeHybridLeftNative;
+            if (!uiBid.length && natBid.length && ![self isNativeCarPlayBundleID:natBid]) {
+                // Move an open UI Phone app (e.g. from 1-Screen) cleanly into the UI Phone side
+                [natPane teardownKeepingForeground:YES];
+                [window relayoutAnimated:NO];
+                [targetUIPane loadApplicationWithBundleID:natBid displayName:natName];
+                self.lastFocusedSide = targetUIPane.side;
+            } else {
+                [window relayoutAnimated:YES];
+            }
+            [self rebuildHostedSetAndSync];
+            CPSLog(@"LAYOUT", @"Top menu -> Simulator Hybrid (nat=%@ ui=%@ nativeOnRight=%d)",
+                   natPane.bundleIdentifier ?: @"empty", targetUIPane.bundleIdentifier ?: @"empty",
+                   window.hybridNativeOnRight ? 1 : 0);
+        } else if (uiBid.length > 0) {
+            if (natBid.length > 0) {
+                [natPane teardown];
             }
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:YES];
             self.lastFocusedSide = targetUIPane.side;
             [self rebuildHostedSetAndSync];
-            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (kept uiPane=%@ nativeOnRight=%d)", targetBid, window.hybridNativeOnRight ? 1 : 0);
-        } else if (otherBid.length > 0) {
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (kept uiPane=%@ nativeOnRight=%d)", uiBid, window.hybridNativeOnRight ? 1 : 0);
+        } else if (natBid.length > 0) {
             // Seamlessly move active UI Phone app to the active Hybrid UI Phone side without backgrounding its FBScene!
-            [otherPane teardownKeepingForeground:YES];
+            [natPane teardownKeepingForeground:YES];
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:NO];
-            [targetUIPane loadApplicationWithBundleID:otherBid displayName:otherName];
+            [targetUIPane loadApplicationWithBundleID:natBid displayName:natName];
             self.lastFocusedSide = targetUIPane.side;
             [self rebuildHostedSetAndSync];
-            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (moved %@ to uiPane nativeOnRight=%d)", otherBid, window.hybridNativeOnRight ? 1 : 0);
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (moved %@ to uiPane nativeOnRight=%d)", natBid, window.hybridNativeOnRight ? 1 : 0);
         } else {
-            // No UI Phone app open yet: enter Hybrid and open UI Phone picker for the UI Phone side
+            // Enter Hybrid directly so empty pane(s) show their centered "+ Thêm App ..." buttons immediately
             window.layoutMode = CPSLayoutModeHybridLeftNative;
             [window relayoutAnimated:YES];
             [self rebuildHostedSetAndSync];
-            [window presentAppPickerForTarget:CPSPickerTargetHybridRight];
-            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (opening UI Phone picker nativeOnRight=%d)", window.hybridNativeOnRight ? 1 : 0);
+            CPSLog(@"LAYOUT", @"Top menu -> Hybrid (showing centered Add App buttons, nativeOnRight=%d)", window.hybridNativeOnRight ? 1 : 0);
         }
     } else if (mode == CPSLayoutModeSingle) {
         prefs.defaultLayoutMode = CPSLayoutModeSingle;
@@ -954,8 +1025,9 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self rebuildHostedSetAndSync];
             CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (expanded %@ from right to full)", rightBid);
         } else {
-            // No app open yet: open UI Phone picker targeting Full 1-Screen
+            window.layoutMode = CPSLayoutModeSingle;
             [window relayoutAnimated:YES];
+            [self rebuildHostedSetAndSync];
             [window presentAppPickerForTarget:CPSPickerTargetFull];
             CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (opening UI Phone picker for full screen)");
         }
@@ -966,22 +1038,7 @@ static float (*CPSGetBacklightFn(void))(void) {
         window.layoutMode = CPSLayoutModeDualSplit;
         [window relayoutAnimated:YES];
         [self rebuildHostedSetAndSync];
-
-        if (leftBid.length > 0 && rightBid.length > 0) {
-            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept left=%@ right=%@)", leftBid, rightBid);
-        } else if (leftBid.length > 0) {
-            self.lastFocusedSide = CPSPaneSideRight;
-            [window presentAppPickerForTarget:CPSPickerTargetRight];
-            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept left=%@, picking right UI Phone)", leftBid);
-        } else if (rightBid.length > 0) {
-            self.lastFocusedSide = CPSPaneSideLeft;
-            [window presentAppPickerForTarget:CPSPickerTargetLeft];
-            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (kept right=%@, picking left UI Phone)", rightBid);
-        } else {
-            self.lastFocusedSide = CPSPaneSideLeft;
-            [window presentAppPickerForTarget:CPSPickerTargetLeft];
-            CPSLog(@"LAYOUT", @"Top menu -> Dual Split (picking left UI Phone pane)");
-        }
+        CPSLog(@"LAYOUT", @"Top menu -> Dual Split (left=%@ right=%@)", leftBid ?: @"empty", rightBid ?: @"empty");
     }
 }
 
@@ -1021,6 +1078,7 @@ didTapUnifiedHomeAppBundleID:(NSString *)bundleID
         // Launch natively on CarPlay (crisp OEM CarPlay UI, zero extra RAM!) and hide Unified Home overlay
         self.splitCollapsedToHome = NO;
         window.cinemaFullscreenActive = NO;
+        window.nativeCarPlayShowingApp = YES;
         window.layoutMode = CPSLayoutModeOff;
         [window setUnifiedHomeVisible:NO animated:YES];
         [self rebuildHostedSetAndSync];
@@ -1032,13 +1090,13 @@ didTapUnifiedHomeAppBundleID:(NSString *)bundleID
     // UI-Phone / tweak app (or Desk Simulator): hide Unified Home and open cleanly in preferred layout
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     CPSPickerTarget target = CPSPickerTargetFull;
-    if (!window.isDebugMainScreen && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
-        target = CPSPickerTargetHybridRight;
+    if (prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
+        target = isNativeCarPlay ? CPSPickerTargetHybridNative : CPSPickerTargetHybridRight;
     } else if (prefs.defaultLayoutMode == CPSLayoutModeDualSplit) {
         target = CPSPickerTargetLeft;
     }
     [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:target];
-    CPSLog(@"HOME", @"Unified Home tap -> opening tweak app %@ (target=%ld)", bundleID, (long)target);
+    CPSLog(@"HOME", @"Unified Home tap -> opening app %@ (native=%d target=%ld)", bundleID, isNativeCarPlay ? 1 : 0, (long)target);
 }
 
 - (void)splitRootWindow:(CPSSplitRootWindow *)window
@@ -1070,6 +1128,13 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
         [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|1" toBundleID:closedBid];
     }
 
+    if (self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative && self.rootWindow.isDebugMainScreen) {
+        // Stay in Simulator Hybrid so the closed side cleanly shows its centered "+ Thêm App ..." button!
+        [self.rootWindow relayoutAnimated:YES];
+        [self rebuildHostedSetAndSync];
+        return;
+    }
+
     BOOL leftHas = (self.rootWindow.leftPane.bundleIdentifier.length > 0);
     BOOL rightHas = (self.rootWindow.rightPane.bundleIdentifier.length > 0);
 
@@ -1089,7 +1154,11 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 - (void)paneControllerDidRequestSwitchApp:(CPSPaneController *)pane {
     CPSPickerTarget t;
     if (self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative) {
-        t = CPSPickerTargetHybridRight;
+        if (self.rootWindow.isDebugMainScreen && pane.hybridNativeRole) {
+            t = CPSPickerTargetHybridNative;
+        } else {
+            t = CPSPickerTargetHybridRight;
+        }
     } else if (self.rootWindow.layoutMode == CPSLayoutModeSingle) {
         t = CPSPickerTargetFull;
     } else {
@@ -1128,6 +1197,14 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
     self.nativeCarPlayBundleIDs = [bundleIDs copy];
     if (self.rootWindow) {
         [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
+    }
+}
+
+- (void)ipcBridgeDidReceiveNativeCarPlayShowingApp:(BOOL)showingApp {
+    if (!self.rootWindow || self.rootWindow.isDebugMainScreen) return;
+    if (self.rootWindow.nativeCarPlayShowingApp != showingApp) {
+        self.rootWindow.nativeCarPlayShowingApp = showingApp;
+        [self.rootWindow relayoutAnimated:NO];
     }
 }
 
