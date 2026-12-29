@@ -285,6 +285,9 @@ static void CPSStartCarPlayUDPListener(void) {
     dispatch_resume(gCPReadSource);
 }
 
+static BOOL gScreenWasUnavailable = NO;
+static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
+
 %group DB_DASHBOARD_HOOKS
 
 %hook DBDashboard
@@ -312,12 +315,23 @@ static void CPSStartCarPlayUDPListener(void) {
 - (void)_screenDidBecomeAvailable:(id)arg {
     %orig;
     gCurrentDashboard = self;
-    CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_RETURN");
-    CPSSendMetricsToSpringBoard(self, @"screenDidBecomeAvailable");
+    if (gScreenWasUnavailable) {
+        gScreenWasUnavailable = NO;
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_RETURN");
+        gLastScreenAvailableMetricsTS = CACurrentMediaTime();
+        CPSSendMetricsToSpringBoard(self, @"screenDidBecomeAvailable");
+    } else {
+        NSTimeInterval now = CACurrentMediaTime();
+        if ((now - gLastScreenAvailableMetricsTS) >= 3.0) {
+            gLastScreenAvailableMetricsTS = now;
+            CPSSendMetricsToSpringBoard(self, @"screenDidBecomeAvailable");
+        }
+    }
 }
 
 - (void)_screenDidBecomeUnavailable:(id)arg {
     %orig;
+    gScreenWasUnavailable = YES;
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_UNAVAILABLE");
 }
 
@@ -332,12 +346,17 @@ static void CPSStartCarPlayUDPListener(void) {
 
 - (void)_handleScreenAvailable {
     %orig;
-    CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_RETURN");
-    CPSSendMetricsToSpringBoard(self, @"screenAvailable");
+    if (gScreenWasUnavailable) {
+        gScreenWasUnavailable = NO;
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_RETURN");
+        gLastScreenAvailableMetricsTS = CACurrentMediaTime();
+        CPSSendMetricsToSpringBoard(self, @"screenAvailable");
+    }
 }
 
 - (void)_handleScreenUnavailable {
     %orig;
+    gScreenWasUnavailable = YES;
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_UNAVAILABLE");
 }
 

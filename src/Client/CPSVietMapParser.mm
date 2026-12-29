@@ -272,12 +272,8 @@ NSArray<CPSVietMapAlertItem *> *CPSVietMapParseAlertPayload(id payload,
                         if (unknownDigestsOut && unknownDigestsOut.count < 4) {
                             [unknownDigestsOut addObject:[NSString stringWithFormat:@"%@(%luB)", digest, (unsigned long)imgBytes.length]];
                         }
-                        // Even for a brand-new VietMap Live sign outside the 46-entry catalog, still show its authentic PNG under unclassified!
-                        if (pngBytes && iconKey.length) {
-                            assetName = @"unknown_vm.png";
-                            alertCode = @"unclassified";
-                            badgeValue = 0;
-                        }
+                        // Log-only: strictly do NOT show unrecognized PNGs outside the 46-sign catalog on the HUD pill
+                        continue;
                     }
                 }
             }

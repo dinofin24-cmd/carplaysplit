@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
 #import <mach-o/dyld.h>
+#include <errno.h>
 
 // Per-process runtime state synced over localhost UDP from SpringBoard
 static NSString *gMyBundleID = nil;
@@ -162,6 +163,7 @@ static void CPSUploadVietMapIconsIfNeeded(NSArray<CPSVietMapAlertItem *> *items)
             addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
             BOOL ok = NO;
+            int errCode = 0;
             if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
                 uint8_t hdr[20];
                 const char *keyASCII = [capturedKey UTF8String];
@@ -174,11 +176,24 @@ static void CPSUploadVietMapIconsIfNeeded(NSArray<CPSVietMapAlertItem *> *items)
                     hdr[19] = (uint8_t)(len & 0xFF);
                     ok = CPSSendAllBytes(fd, hdr, sizeof(hdr)) &&
                          CPSSendAllBytes(fd, (const uint8_t *)capturedPNG.bytes, capturedPNG.length);
+                    if (!ok) errCode = errno;
                 }
+            } else {
+                errCode = errno;
             }
             close(fd);
-            if (!ok) {
+            if (ok) {
+                CPSLog(@"HUD_ICON", @"Uploaded VietMap PNG key=%@ (%luB) to 127.0.0.1:%d",
+                       capturedKey, (unsigned long)capturedPNG.length, kCPSIconTCPPortSpringBoard);
+            } else {
                 @synchronized (gVMUploadedIconKeys) { [gVMUploadedIconKeys removeObject:capturedKey]; }
+                static NSTimeInterval sLastErrLogTS = 0;
+                NSTimeInterval nowTS = CACurrentMediaTime();
+                if ((nowTS - sLastErrLogTS) >= 8.0) {
+                    sLastErrLogTS = nowTS;
+                    CPSLog(@"HUD_ICON", @"Failed uploading VietMap PNG key=%@ (%luB) to 127.0.0.1:%d errno=%d",
+                           capturedKey, (unsigned long)capturedPNG.length, kCPSIconTCPPortSpringBoard, errCode);
+                }
             }
         });
     }
@@ -1789,7 +1804,7 @@ static void CPSApplyYouTubeTraitsToAllWindows(void) {
         for (UIWindow *w in ws.windows) {
             if (w.bounds.size.width > sceneW) sceneW = w.bounds.size.width;
             CPSApplyYouTubeTraitOverridesToObject(w, sceneW);
-            if (gYTiPadActive && gIsHostedInCarPlay &&
+            if (gIsHostedInCarPlay &&
                 sceneBounds.size.width >= 160.0 && sceneBounds.size.height >= 160.0 &&
                 (fabs(w.frame.size.width - sceneBounds.size.width) > 2.0 ||
                  fabs(w.frame.size.height - sceneBounds.size.height) > 2.0)) {

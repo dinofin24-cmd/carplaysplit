@@ -1,4 +1,5 @@
 #import "CPSTrafficHUDView.h"
+#import "CPSLogger.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include <math.h>
@@ -90,6 +91,23 @@ static UIImage *CPSDecodeDownsampledPNG(NSData *pngData, NSUInteger *outCostByte
     return self;
 }
 
+static void CPSHUDLogRenderModeOnce(BOOL usedPNG, NSString *iconKey, CPSHUDSignType signType) {
+    if (!iconKey.length) return;
+    static NSMutableSet<NSString *> *sLogged = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sLogged = [NSMutableSet set];
+    });
+    NSString *tag = [NSString stringWithFormat:@"%d|%@|%ld", usedPNG ? 1 : 0, iconKey, (long)signType];
+    @synchronized (sLogged) {
+        if ([sLogged containsObject:tag]) return;
+        if (sLogged.count >= 96) [sLogged removeAllObjects];
+        [sLogged addObject:tag];
+    }
+    CPSLog(@"HUD_ICON", @"Rendered slot mode=%@ key=%@ sign=%ld",
+           usedPNG ? @"PNG_VIETMAP" : @"VEC_FALLBACK", iconKey, (long)signType);
+}
+
 - (void)configureWithItem:(CPSHUDAlertItem *)item signSize:(CGFloat)signSize scale:(CGFloat)scale compactScreen:(BOOL)compactScreen {
     UIImage *origImg = item.iconKey.length ? [CPSHUDOriginalIconCache() objectForKey:item.iconKey] : nil;
     NSString *key = origImg
@@ -100,12 +118,14 @@ static UIImage *CPSDecodeDownsampledPNG(NSData *pngData, NSUInteger *outCostByte
         self.cachedSignKey = key;
         if (origImg) {
             self.signImageView.image = origImg;
+            CPSHUDLogRenderModeOnce(YES, item.iconKey, item.signType);
         } else {
             self.signImageView.image = CPSRenderQCVNSignImage(item.signType,
                                                               signSize,
                                                               item.badgeValue,
                                                               YES,
                                                               item.exitVariant);
+            CPSHUDLogRenderModeOnce(NO, item.iconKey, item.signType);
         }
     }
     self.urgentStyle = CPSHUDSignUsesUrgentDistancePill(item.signType);
@@ -357,6 +377,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         _laneGuidanceEnabled = YES;
         _overspeedFlashEnabled = YES;
         _hudScale = 1.0;
+        _distanceOffsetMeters = -20;
         _activeAlerts = [NSMutableArray array];
 
         self.backgroundColor = [UIColor clearColor];
@@ -721,8 +742,19 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             if (signType == CPSHUDSignNextSpeed && val <= 0) {
                 val = [alertTitle integerValue];
             }
-            NSTimeInterval ttl = (signType == CPSHUDSignNextSpeed) ? 9.0 : 8.0;
-            [self upsertAlertType:signType badgeValue:val distanceMeters:distanceMeters exitVariant:exitVar ttl:ttl];
+            NSInteger effDist = distanceMeters;
+            if (effDist > 0) {
+                NSInteger adj = effDist + self.distanceOffsetMeters;
+                if (self.distanceOffsetMeters < 0 && adj <= 0) {
+                    // Already passed physical sign after GPS lag compensation -> clear immediately
+                    [self clearAlertCode:alertCode];
+                    [self applyVisualStateAnimated:YES];
+                    return;
+                }
+                effDist = MAX(1, adj);
+            }
+            NSTimeInterval ttl = (signType == CPSHUDSignNextSpeed) ? 7.0 : 5.5;
+            [self upsertAlertType:signType badgeValue:val distanceMeters:effDist exitVariant:exitVar ttl:ttl];
         }
     }
 
@@ -770,7 +802,9 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         self.sourceTag = sourceTag;
     }
 
-    NSTimeInterval exp = CACurrentMediaTime() + 12.0;
+    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval upcomingExp = now + 5.0; // VietMap ticks at 1Hz -> 5s prevents lingering passed signs
+    NSTimeInterval stickyExp   = now + 12.0;
     NSMutableArray<CPSHUDAlertItem *> *nextList = [NSMutableArray array];
     if (alertsSpec.length) {
         for (NSString *entry in [alertsSpec componentsSeparatedByString:@";"]) {
@@ -786,13 +820,22 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             BOOL isSticky   = (f.count >= 4) ? [f[3] boolValue] : NO;
             NSString *iKey  = (f.count >= 5 && f[4].length == 16) ? f[4] : nil;
 
+            if (!isSticky && distM > 0) {
+                NSInteger adj = distM + self.distanceOffsetMeters;
+                if (self.distanceOffsetMeters < 0 && adj <= 0) {
+                    // Car has already reached/passed the sign after GPS lag compensation
+                    continue;
+                }
+                distM = MAX(1, adj);
+            }
+
             CPSHUDAlertItem *item = [[CPSHUDAlertItem alloc] init];
             item.signType = signType;
             item.badgeValue = badge;
             item.distanceMeters = isSticky ? 0 : distM;
             item.exitVariant = exitVar;
             item.iconKey = iKey;
-            item.expiresAt = exp;
+            item.expiresAt = isSticky ? stickyExp : upcomingExp;
             [nextList addObject:item];
             if (nextList.count >= 3) break;
         }

@@ -320,7 +320,8 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
 @property (nonatomic, assign) CGFloat maxVal;
 @property (nonatomic, assign) CGFloat stepVal;
 @property (nonatomic, assign) CGFloat defaultVal;
-@property (nonatomic, assign) NSInteger lastPercent;
+@property (nonatomic, assign) NSInteger lastTickKey;
+@property (nonatomic, copy) NSString *(^valueFormatter)(CGFloat value);
 @property (nonatomic, copy) void (^onLiveChange)(CGFloat value);
 @property (nonatomic, copy) void (^onCommit)(CGFloat value);
 @end
@@ -376,11 +377,17 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
     return MIN(MAX(v, self.minVal), self.maxVal);
 }
 
+- (NSString *)formattedTextForValue:(CGFloat)v {
+    if (self.valueFormatter) {
+        return self.valueFormatter(v) ?: @"";
+    }
+    return [NSString stringWithFormat:@"%ld%%", (long)llround(v * 100.0)];
+}
+
 - (void)updateBadgeForValue:(CGFloat)v {
-    NSInteger pct = (NSInteger)llround(v * 100.0);
-    self.lastPercent = pct;
+    self.lastTickKey = (NSInteger)llround(v * 100.0);
     UIColor *accent = self.accentColor ?: CPSOLEDEmerald();
-    [self.valuePill setTitle:[NSString stringWithFormat:@"%ld%%", (long)pct] forState:UIControlStateNormal];
+    [self.valuePill setTitle:[self formattedTextForValue:v] forState:UIControlStateNormal];
     [self.valuePill setTitleColor:accent forState:UIControlStateNormal];
     self.valuePill.backgroundColor = [accent colorWithAlphaComponent:0.18];
     self.valuePill.layer.borderColor = [accent colorWithAlphaComponent:0.55].CGColor;
@@ -399,11 +406,12 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
     self.maxVal = MAX(row.sliderMin + 0.05, row.sliderMax);
     self.stepVal = (row.sliderStep > 0.0001) ? row.sliderStep : 0.05;
     self.defaultVal = MIN(MAX(row.sliderDefault, self.minVal), self.maxVal);
+    self.valueFormatter = row.sliderFormatter;
     self.onLiveChange = row.sliderLiveChanged;
     self.onCommit = row.sliderCommitted;
 
-    self.minLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(self.minVal * 100.0)];
-    self.maxLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(self.maxVal * 100.0)];
+    self.minLabel.text = [self formattedTextForValue:self.minVal];
+    self.maxLabel.text = [self formattedTextForValue:self.maxVal];
     self.slider.minimumValue = (float)self.minVal;
     self.slider.maximumValue = (float)self.maxVal;
     self.slider.minimumTrackTintColor = self.accentColor;
@@ -416,8 +424,8 @@ NSString *CPSFriendlyNameForBundleID(NSString *bundleID) {
 
 - (void)handleSliderChanged {
     CGFloat snapped = [self snappedValue:self.slider.value];
-    NSInteger pct = (NSInteger)llround(snapped * 100.0);
-    if (pct != self.lastPercent) {
+    NSInteger tick = (NSInteger)llround(snapped * 100.0);
+    if (tick != self.lastTickKey) {
         [self updateBadgeForValue:snapped];
         if (self.onLiveChange) self.onLiveChange(snapped);
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(handleSliderCommit) object:nil];

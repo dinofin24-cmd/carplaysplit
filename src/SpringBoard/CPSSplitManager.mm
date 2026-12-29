@@ -271,15 +271,41 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     if (rehostLeft || rehostRight) {
         __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!weakSelf.rootWindow) return;
-            if (rehostLeft) {
-                [weakSelf.rootWindow.leftPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+        NSArray<NSNumber *> *trackedPids = [pidsToKill copy];
+        __block void (^waitAndRehost)(NSInteger) = nil;
+        waitAndRehost = ^(NSInteger attemptsLeft) {
+            BOOL anyAlive = NO;
+            for (NSNumber *pn in trackedPids) {
+                pid_t pid = (pid_t)pn.intValue;
+                if (pid > 1 && kill(pid, 0) == 0) {
+                    anyAlive = YES;
+                    if (attemptsLeft == 9) {
+                        kill(pid, SIGKILL);
+                    }
+                }
             }
-            if (rehostRight) {
-                [weakSelf.rootWindow.rightPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+            if (anyAlive && attemptsLeft > 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (waitAndRehost) waitAndRehost(attemptsLeft - 1);
+                });
+                return;
             }
-            [weakSelf rebuildHostedSetAndSync];
+            waitAndRehost = nil;
+            // Brief 0.25s settle so FrontBoard invalidates the old FBScene before cold-launching the fresh YouTube process
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CPSSplitManager *ss = weakSelf;
+                if (!ss || !ss.rootWindow) return;
+                if (rehostLeft) {
+                    [ss.rootWindow.leftPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+                }
+                if (rehostRight) {
+                    [ss.rootWindow.rightPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+                }
+                [ss rebuildHostedSetAndSync];
+            });
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (waitAndRehost) waitAndRehost(16);
         });
     }
 }
@@ -978,6 +1004,9 @@ static float (*CPSGetBacklightFn(void))(void) {
 }
 
 - (void)ipcBridgeDidReceiveCarPlayScreenReturn {
+    if (!self.carScreenTemporarilyUnavailable) {
+        return;
+    }
     self.carScreenTemporarilyUnavailable = NO;
     CPSLog(@"CARPLAY", @"CarPlay screen returned — refreshing presenters & auto-resuming media");
     [self.rootWindow.leftPane refreshAfterScreenReturn];
@@ -1002,6 +1031,12 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (![CPSPreferences sharedInstance].onCarKeyboardEnabled || !self.rootWindow) return;
     if (![self isBundleIDHostedOnCarPlay:bundleID]) return;
     [[CPSIPCBridge sharedInstance] sendCommand:@"CARPLAY_HOSTED|1" toBundleID:bundleID];
+    // Deduplicate rapid duplicate KB_FOCUS pulses while keyboard is already open for this same app
+    if (!self.rootWindow.keyboardView.hidden &&
+        [self.rootWindow.keyboardView.targetBundleID isEqualToString:bundleID]) {
+        [self.rootWindow updateKeyboardPreviewForBundleID:bundleID text:text];
+        return;
+    }
     NSString *appName = [self.rootWindow.leftPane.bundleIdentifier isEqualToString:bundleID]
         ? self.rootWindow.leftPane.displayName : self.rootWindow.rightPane.displayName;
     CPSLog(@"KB", @"Auto-opening on-car keyboard for %@ (%@)", appName ?: bundleID, bundleID);
@@ -1039,6 +1074,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     NSString *tag = CPSShortHUDSourceTag(bundleID);
     self.rootWindow.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
+    self.rootWindow.trafficHUDView.distanceOffsetMeters = prefs.hudDistanceOffsetMeters;
     [self.rootWindow.trafficHUDView updateSpeedKmh:speedKmh
                                         speedLimit:speedLimit
                                          alertCode:alertCode
@@ -1071,6 +1107,7 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (!CPSMatchesHUDSource(bundleID, prefs.hudSource)) return;
     NSString *tag = CPSShortHUDSourceTag(bundleID);
     self.rootWindow.trafficHUDView.enabledSignMask = prefs.hudEnabledSignMask;
+    self.rootWindow.trafficHUDView.distanceOffsetMeters = prefs.hudDistanceOffsetMeters;
     [self.rootWindow.trafficHUDView syncSpeedKmh:speedKmh
                                       speedLimit:speedLimit
                                       alertsSpec:alertsSpec

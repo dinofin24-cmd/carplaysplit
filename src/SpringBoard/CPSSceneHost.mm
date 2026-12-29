@@ -333,65 +333,14 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     return NO;
 }
 
-- (void)triggerOpenApplicationServiceFallback {
-    id openSvc = CPSSafeInvoke(NSClassFromString(@"FBSOpenApplicationService"), @"serviceWithDefaultShellEndpoint");
-    id opts = CPSSafeInvoke1(NSClassFromString(@"FBSOpenApplicationOptions"), @"optionsWithDictionary:", @{@"__ActivateSuspended": @NO});
-    SEL openSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
-    if (openSvc && [openSvc respondsToSelector:openSel]) {
-        CPSLog(@"SCENE", @"Cold-launching %@ via FBSOpenApplicationService fallback", self.bundleIdentifier);
-        void (^cb)(id, NSError *) = ^(__unused id h, NSError *err) {
-            if (err) CPSLog(@"SCENE", @"OpenApp fallback error for %@: %@", self.bundleIdentifier, err);
-        };
-        ((void (*)(id, SEL, id, id, id))objc_msgSend)(openSvc, openSel, self.bundleIdentifier, opts, cb);
-    }
+- (BOOL)isDeviceCurrentlyLocked {
+    id lsMgr = CPSSafeInvoke(NSClassFromString(@"SBLockScreenManager"), @"sharedInstance");
+    return CPSSafeInvokeBool(lsMgr, @"isUILocked", NO);
 }
 
-- (void)pollForSceneAttempts:(NSInteger)attemptsLeft
-                  generation:(NSUInteger)gen
-           triedOpenFallback:(BOOL)triedOpenFallback
-                  completion:(void (^)(id foundScene))completion {
-    if (self.loadGeneration != gen) return;
-    id sc = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
-    BOOL running = [self isProcessRunningForBundleID:self.bundleIdentifier] || ([CPSSceneHost clientPIDForScene:sc] > 0);
-    NSUInteger layers = [CPSSceneHost gpuLayerCountForScene:sc];
-    NSInteger contentState = sc ? CPSSafeInvokeInt(sc, @"contentState", 0) : 0;
-    BOOL sceneLive = (sc && running && (layers > 0 || contentState == 2));
-
-    if (sceneLive || (sc && running && attemptsLeft <= 8)) {
-        if (completion) completion(sc);
-        return;
-    }
-    if (attemptsLeft == 20 && !triedOpenFallback) {
-        triedOpenFallback = YES;
-        [self triggerOpenApplicationServiceFallback];
-    }
-    if (attemptsLeft <= 0) {
-        if (sc) {
-            CPSLog(@"SCENE", @"Scene poll timeout for %@ with partial scene (running=%d layers=%lu state=%ld)",
-                   self.bundleIdentifier, running, (unsigned long)layers, (long)contentState);
-        }
-        if (completion) completion(sc);
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf pollForSceneAttempts:(attemptsLeft - 1) generation:gen triedOpenFallback:triedOpenFallback completion:completion];
-    });
-}
-
-- (void)launchAndAcquireSceneGeneration:(NSUInteger)gen completion:(void (^)(id foundScene))completion {
-    id existing = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
-    if (existing &&
-        ([self isProcessRunningForBundleID:self.bundleIdentifier] || [CPSSceneHost clientPIDForScene:existing] > 0) &&
-        ([CPSSceneHost gpuLayerCountForScene:existing] > 0 || CPSSafeInvokeInt(existing, @"contentState", 0) == 2)) {
-        if (completion) completion(existing);
-        return;
-    }
-
+- (BOOL)triggerUpdateScenesTransaction {
     [self ensureGPUUnblankedForColdLaunch];
     BOOL startedTx = NO;
-
-    // Strategy 1: FBApplicationUpdateScenesTransaction (works even while iPhone screen is locked)
     @try {
         id dispMgr = CPSSafeInvoke(NSClassFromString(@"FBDisplayManager"), @"sharedInstance");
         id mainDisp = CPSSafeInvoke(dispMgr, @"mainConfiguration");
@@ -457,15 +406,82 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     } @catch (NSException *e) {
         CPSLog(@"SCENE", @"FBApplicationUpdateScenesTransaction exception for %@: %@", self.bundleIdentifier, e.reason);
     }
+    return startedTx;
+}
 
-    // Strategy 2 fallback: FBSOpenApplicationService
+- (void)triggerOpenApplicationServiceFallback {
+    if ([self isDeviceCurrentlyLocked]) {
+        // Foreground FBSOpenApplicationService is always rejected with Code=7 (Locked); retry lock-safe FrontBoard transaction instead!
+        CPSLog(@"SCENE", @"Device locked -> retrying lock-safe FBApplicationUpdateScenesTransaction for %@", self.bundleIdentifier);
+        [self triggerUpdateScenesTransaction];
+        return;
+    }
+    id openSvc = CPSSafeInvoke(NSClassFromString(@"FBSOpenApplicationService"), @"serviceWithDefaultShellEndpoint");
+    id opts = CPSSafeInvoke1(NSClassFromString(@"FBSOpenApplicationOptions"), @"optionsWithDictionary:", @{@"__ActivateSuspended": @NO});
+    SEL openSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
+    if (openSvc && [openSvc respondsToSelector:openSel]) {
+        CPSLog(@"SCENE", @"Cold-launching %@ via FBSOpenApplicationService fallback", self.bundleIdentifier);
+        void (^cb)(id, NSError *) = ^(__unused id h, NSError *err) {
+            if (err) CPSLog(@"SCENE", @"OpenApp fallback error for %@: %@", self.bundleIdentifier, err);
+        };
+        ((void (*)(id, SEL, id, id, id))objc_msgSend)(openSvc, openSel, self.bundleIdentifier, opts, cb);
+    }
+}
+
+- (void)pollForSceneAttempts:(NSInteger)attemptsLeft
+                  generation:(NSUInteger)gen
+           triedOpenFallback:(BOOL)triedOpenFallback
+                  completion:(void (^)(id foundScene))completion {
+    if (self.loadGeneration != gen) return;
+    id sc = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
+    BOOL running = [self isProcessRunningForBundleID:self.bundleIdentifier] || ([CPSSceneHost clientPIDForScene:sc] > 0);
+    NSUInteger layers = [CPSSceneHost gpuLayerCountForScene:sc];
+    NSInteger contentState = sc ? CPSSafeInvokeInt(sc, @"contentState", 0) : 0;
+    BOOL sceneLive = (sc && running && (layers > 0 || contentState == 2));
+
+    if (sceneLive || (sc && running && attemptsLeft <= 8)) {
+        if (completion) completion(sc);
+        return;
+    }
+    // Wait ~3.2s (18 * 0.18s) before retrying fallback so normal cold launches finish cleanly on the first transaction
+    if (attemptsLeft == 14 && !triedOpenFallback) {
+        triedOpenFallback = YES;
+        [self triggerOpenApplicationServiceFallback];
+    }
+    if (attemptsLeft <= 0) {
+        if (sc) {
+            CPSLog(@"SCENE", @"Scene poll timeout for %@ with partial scene (running=%d layers=%lu state=%ld)",
+                   self.bundleIdentifier, running, (unsigned long)layers, (long)contentState);
+        }
+        if (completion) completion(sc);
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf pollForSceneAttempts:(attemptsLeft - 1) generation:gen triedOpenFallback:triedOpenFallback completion:completion];
+    });
+}
+
+- (void)launchAndAcquireSceneGeneration:(NSUInteger)gen completion:(void (^)(id foundScene))completion {
+    id existing = [self findBestPhoneSceneForBundleID:self.bundleIdentifier];
+    if (existing &&
+        ([self isProcessRunningForBundleID:self.bundleIdentifier] || [CPSSceneHost clientPIDForScene:existing] > 0) &&
+        ([CPSSceneHost gpuLayerCountForScene:existing] > 0 || CPSSafeInvokeInt(existing, @"contentState", 0) == 2)) {
+        if (completion) completion(existing);
+        return;
+    }
+
+    // Strategy 1: FBApplicationUpdateScenesTransaction (works even while iPhone screen is locked)
+    BOOL startedTx = [self triggerUpdateScenesTransaction];
+
+    // Strategy 2 fallback: FBSOpenApplicationService (only when unlocked)
     BOOL triedFallback = NO;
     if (!startedTx) {
         triedFallback = YES;
         [self triggerOpenApplicationServiceFallback];
     }
 
-    [self pollForSceneAttempts:24 generation:gen triedOpenFallback:triedFallback completion:completion];
+    [self pollForSceneAttempts:32 generation:gen triedOpenFallback:triedFallback completion:completion];
 }
 
 #pragma mark - Dual iOS 15–26 Scene Settings Mutator

@@ -59,6 +59,7 @@
     _hudPosX = 0.50;
     _hudPosY = 0.08;
     _hudScale = 1.00;
+    _hudDistanceOffsetMeters = -20;
     _hudDebugLogEnabled = NO;
     _hudEnabledSignMask = kCPSHUDSignMaskAll;
     _hudLaneGuidanceEnabled = YES;
@@ -144,6 +145,10 @@
         if (d[@"hudPosX"] != nil) _hudPosX = MIN(MAX([d[@"hudPosX"] doubleValue], 0.05), 0.95);
         if (d[@"hudPosY"] != nil) _hudPosY = MIN(MAX([d[@"hudPosY"] doubleValue], 0.04), 0.94);
         if (d[@"hudScale"] != nil) _hudScale = MIN(MAX([d[@"hudScale"] doubleValue], 0.50), 2.00);
+        if (d[@"hudDistanceOffsetMeters"] != nil) {
+            NSInteger off = [d[@"hudDistanceOffsetMeters"] integerValue];
+            _hudDistanceOffsetMeters = MIN(MAX(off, -50), 50);
+        }
         if (d[@"hudDebugLogEnabled"] != nil) _hudDebugLogEnabled = [d[@"hudDebugLogEnabled"] boolValue];
         if (d[@"hudEnabledSignMask"] != nil) {
             _hudEnabledSignMask = ([d[@"hudEnabledSignMask"] unsignedIntValue] & kCPSHUDSignMaskAll);
@@ -189,6 +194,7 @@
             @"hudPosX": @(self.hudPosX),
             @"hudPosY": @(self.hudPosY),
             @"hudScale": @(self.hudScale),
+            @"hudDistanceOffsetMeters": @(self.hudDistanceOffsetMeters),
             @"hudDebugLogEnabled": @(self.hudDebugLogEnabled),
             @"hudEnabledSignMask": @(self.hudEnabledSignMask & kCPSHUDSignMaskAll),
             @"hudLaneGuidanceEnabled": @(self.hudLaneGuidanceEnabled),

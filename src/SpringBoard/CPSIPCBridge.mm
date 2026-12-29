@@ -170,11 +170,14 @@ static BOOL CPSReadExactBytes(int fd, uint8_t *dst, size_t len) {
 
         // Decode & downsample off main thread via ImageIO (<=140px, bounded NSCache)
         if ([CPSTrafficHUDView storeOriginalPNGData:pngData forIconKey:iconKey]) {
+            CPSLog(@"HUD_ICON", @"Cached VietMap PNG key=%@ (%uB)", iconKey, pngLen);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveHUDIconKey:)]) {
                     [self.delegate ipcBridgeDidReceiveHUDIconKey:iconKey];
                 }
             });
+        } else {
+            CPSLog(@"HUD_ICON", @"Failed decoding VietMap PNG key=%@ (%uB)", iconKey, pngLen);
         }
     }
 }

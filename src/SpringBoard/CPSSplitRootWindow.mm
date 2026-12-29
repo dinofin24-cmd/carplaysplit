@@ -771,6 +771,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         BOOL showHUD = prefs.hudEnabled;
         self.trafficHUDView.hidden = !showHUD;
         if (showHUD) {
+            self.trafficHUDView.distanceOffsetMeters = prefs.hudDistanceOffsetMeters;
             [self.trafficHUDView applyPreferencesSource:prefs.hudSource
                                         enabledSignMask:prefs.hudEnabledSignMask
                                            laneGuidance:prefs.hudLaneGuidanceEnabled

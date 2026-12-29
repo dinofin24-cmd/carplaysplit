@@ -54,6 +54,7 @@
 @property (nonatomic, assign) CGFloat hudPosX;                         // 0.0 .. 1.0 (default 0.50)
 @property (nonatomic, assign) CGFloat hudPosY;                         // 0.0 .. 1.0 (default 0.08)
 @property (nonatomic, assign) CGFloat hudScale;                        // 0.50 .. 2.00 (50% .. 200%, default 1.00)
+@property (nonatomic, assign) NSInteger hudDistanceOffsetMeters;       // -50 .. +50m (default -20m to compensate VietMap GPS lag)
 @property (nonatomic, assign) BOOL hudDebugLogEnabled;                 // NO (diagnostic log for Vietmap/GOFA/Waze)
 @property (nonatomic, assign) uint32_t hudEnabledSignMask;             // 0xFFFF (all 16 QCVN signs ON by default)
 @property (nonatomic, assign) BOOL hudLaneGuidanceEnabled;             // YES (R411 lane bar below HUD)

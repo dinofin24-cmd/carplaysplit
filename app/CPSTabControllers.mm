@@ -332,6 +332,24 @@
         [weakSelf updateHUDPreviewForScale:val];
     }];
 
+    CPSSettingRow *hudDistOffsetRow = [CPSSettingRow sliderRow:@"Bù trễ khoảng cách biển báo"
+                                                           min:-50.0
+                                                           max:50.0
+                                                          step:5.0
+                                                  defaultValue:-20.0
+                                                        accent:[UIColor systemOrangeColor]
+                                                           get:^CGFloat {
+        return (CGFloat)[CPSPreferences sharedInstance].hudDistanceOffsetMeters;
+    } onLiveChange:nil onCommit:^(CGFloat val) {
+        NSInteger m = (NSInteger)llround(val);
+        [[CPSPreferences sharedInstance] updateValue:@(m) forKey:@"hudDistanceOffsetMeters"];
+    }];
+    hudDistOffsetRow.sliderFormatter = ^NSString *(CGFloat val) {
+        NSInteger m = (NSInteger)llround(val);
+        if (m > 0) return [NSString stringWithFormat:@"+%ldm", (long)m];
+        return [NSString stringWithFormat:@"%ldm", (long)m];
+    };
+
     CPSSettingRow *dbgRow = [CPSSettingRow switchRow:@"Ghi log chẩn đoán nguồn HUD"
                                               symbol:@"waveform.path.ecg"
                                                 tint:[UIColor systemOrangeColor]
@@ -339,8 +357,8 @@
                                                  set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"hudDebugLogEnabled"]; }];
 
     CPSSettingSection *srcSec = [CPSSettingSection sectionWithHeader:@"NGUỒN DỮ LIỆU & KÍCH THƯỚC HUD"
-                                                              footer:@"Kéo thanh trượt để phóng to/thu nhỏ viên thuốc HUD trực tiếp (50% – 200%, chạm ô % để về 100%). Ứng dụng nguồn HUD được miễn đóng băng chạy nền."
-                                                                rows:@[hudOnRow, srcRow, hudScaleRow, dbgRow]];
+                                                              footer:@"Kéo để chỉnh cỡ viên thuốc HUD (50%–200%) và bù trễ GPS khoảng cách biển báo (mặc định -20m cho VietMap Live; chạm ô giá trị để về mặc định)."
+                                                                rows:@[hudOnRow, srcRow, hudScaleRow, hudDistOffsetRow, dbgRow]];
 
     // Section 2: Biển báo & Tùy chỉnh hiển thị (Modals)
     CPSSettingRow *signsRow = [CPSSettingRow modalRow:@"Chọn 16 loại biển cảnh báo"

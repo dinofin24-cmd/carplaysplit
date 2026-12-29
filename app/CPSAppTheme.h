@@ -67,6 +67,7 @@ typedef NS_ENUM(NSInteger, CPSRowKind) {
 @property (nonatomic, assign) CGFloat sliderStep;
 @property (nonatomic, assign) CGFloat sliderDefault;
 @property (nonatomic, copy) CGFloat (^sliderGetter)(void);
+@property (nonatomic, copy) NSString *(^sliderFormatter)(CGFloat value);
 @property (nonatomic, copy) void (^sliderLiveChanged)(CGFloat value);
 @property (nonatomic, copy) void (^sliderCommitted)(CGFloat value);
 
