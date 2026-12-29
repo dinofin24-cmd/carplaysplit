@@ -11,6 +11,8 @@
                                              screenID:(NSString *)screenID;
 - (void)ipcBridgeDidReceiveCarPlayScreenUnavailable;
 - (void)ipcBridgeDidReceiveCarPlayScreenReturn;
+- (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs;
+- (void)ipcBridgeDidReceiveNativeLaunchFailureForBundleID:(NSString *)bundleID;
 - (void)ipcBridgeDidReceiveKeyboardFocusForBundleID:(NSString *)bundleID previewText:(NSString *)text;
 - (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text;
 - (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID;
@@ -42,6 +44,9 @@
 - (void)sendCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)broadcastCommandToAllClients:(NSString *)cmd;
 - (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio;
+- (void)sendDockInsetsToCarPlayApp:(UIEdgeInsets)insets;
+- (void)sendLaunchNativeAppToCarPlayApp:(NSString *)bundleID;
+- (void)requestNativeAppsFromCarPlayApp;
 - (void)sendGoHomeToCarPlayApp;
 
 @end

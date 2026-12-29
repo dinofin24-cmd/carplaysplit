@@ -3,6 +3,7 @@
 #import "CPSCommon.h"
 #import "CPSPaneController.h"
 #import "CPSAppPickerView.h"
+#import "CPSUnifiedHomeView.h"
 #import "CPSCinemaControlBarView.h"
 #import "CPSOnCarKeyboardView.h"
 #import "CPSCustomDockView.h"
@@ -28,15 +29,26 @@
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didMoveHUDToNormalizedPoint:(CGPoint)normCenter;
 - (void)splitRootWindowDidRequestCycleHUDSource:(CPSSplitRootWindow *)window;
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectLayoutModeFromMenu:(CPSLayoutMode)mode;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window
+didTapUnifiedHomeAppBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+        isNativeCarPlay:(BOOL)isNativeCarPlay;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window
+didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+                 target:(CPSPickerTarget)target
+           launchNative:(BOOL)launchNative;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didChangeCarPlayDockInsets:(UIEdgeInsets)insets;
 @end
 
-@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate>
+@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSUnifiedHomeViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate>
 
 @property (nonatomic, weak) id<CPSSplitRootWindowDelegate> delegate;
 @property (nonatomic, strong, readonly) UIWindow *nativeWindow;
 @property (nonatomic, assign, readonly) BOOL isDebugMainScreen;
 
 @property (nonatomic, assign) CPSLayoutMode layoutMode;
+@property (nonatomic, assign) BOOL unifiedHomeVisible;
 @property (nonatomic, assign) BOOL cinemaFullscreenActive;
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) CGFloat splitRatio;       // 0.25 .. 0.75
@@ -46,6 +58,7 @@
 
 @property (nonatomic, strong, readonly) CPSPaneController *leftPane;
 @property (nonatomic, strong, readonly) CPSPaneController *rightPane;
+@property (nonatomic, strong, readonly) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readonly) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readonly) CPSOnCarKeyboardView *keyboardView;
 @property (nonatomic, strong, readonly) CPSCustomDockView *dockView;
@@ -60,6 +73,8 @@
                               fullBounds:(CGRect)fullBounds
                                dockRight:(BOOL)dockRight;
 - (void)reloadDockAndHUDFromPreferences;
+- (void)reloadUnifiedHomeAppsWithNativeBundleIDs:(NSSet<NSString *> *)nativeBundleIDs;
+- (void)setUnifiedHomeVisible:(BOOL)visible animated:(BOOL)animated;
 - (void)relayoutAnimated:(BOOL)animated;
 
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target;

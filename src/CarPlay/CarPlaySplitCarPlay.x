@@ -5,11 +5,52 @@
 
 static BOOL gCPSHybridActive = NO;
 static CGFloat gCPSHybridRatio = 0.50;
+static UIEdgeInsets gCPSDockInsets = {0, 0, 0, 0};
 static __weak id gCurrentDashboard = nil;
 static __weak UIViewController *gDashboardRootVC = nil;
 static int gCPListenFD = -1;
 static dispatch_source_t gCPReadSource = nil;
 static dispatch_queue_t gCPQueue = nil;
+
+static BOOL CPSNativeDockShouldBeHidden(void) {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    return (prefs.enabled && prefs.dockEnabled);
+}
+
+static void CPSHideNativeDockViewsInRootVC(UIViewController *rootVC) {
+    if (!rootVC) return;
+    BOOL hide = CPSNativeDockShouldBeHidden();
+    NSArray<NSString *> *dockViewGetters = @[
+        @"stackedPrimaryDockBackgroundView",
+        @"stackedPrimaryGlassDockBackgroundView",
+        @"stackedPrimaryMaterialDockBackgroundView",
+        @"stackedSecondaryDockBackgroundView",
+        @"stackedSecondaryGlassDockBackgroundView",
+        @"stackedSecondaryMaterialDockBackgroundView"
+    ];
+    for (NSString *selName in dockViewGetters) {
+        UIView *v = CPSSafeInvoke(rootVC, selName);
+        if ([v isKindOfClass:[UIView class]]) {
+            v.hidden = hide;
+            v.alpha = hide ? 0.0 : 1.0;
+            v.userInteractionEnabled = !hide;
+        }
+    }
+
+    // Also hide any native CarPlay Dock / StatusBar UIWindow so zero native dock chrome leaks through
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)sc;
+        for (UIWindow *w in ws.windows) {
+            NSString *clsName = NSStringFromClass([w class]) ?: @"";
+            if ([clsName containsString:@"Dock"] || [clsName containsString:@"StatusBar"]) {
+                w.hidden = hide;
+                w.alpha = hide ? 0.0 : 1.0;
+                w.userInteractionEnabled = !hide;
+            }
+        }
+    }
+}
 
 static void CPSApplyHybridInsetsToRootVC(void) {
     UIViewController *vc = gDashboardRootVC;
@@ -17,13 +58,174 @@ static void CPSApplyHybridInsetsToRootVC(void) {
     CGRect b = vc.view.bounds;
     if (CGRectIsEmpty(b)) return;
 
-    if (gCPSHybridActive) {
-        CGFloat rightInset = floor(b.size.width * (1.0 - gCPSHybridRatio));
-        vc.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 0, 0, rightInset);
-    } else {
-        vc.additionalSafeAreaInsets = UIEdgeInsetsZero;
-    }
+    CGFloat rightHybrid = gCPSHybridActive ? floor(b.size.width * (1.0 - gCPSHybridRatio)) : 0.0;
+    UIEdgeInsets dockIn = CPSNativeDockShouldBeHidden() ? gCPSDockInsets : UIEdgeInsetsZero;
+    vc.additionalSafeAreaInsets = UIEdgeInsetsMake(dockIn.top,
+                                                   dockIn.left,
+                                                   dockIn.bottom,
+                                                   MAX(dockIn.right, rightHybrid));
+    CPSHideNativeDockViewsInRootVC(vc);
     [vc.view setNeedsLayout];
+}
+
+static BOOL CPSIsInternalCarPlayHelperBundleID(NSString *bid) {
+    if (!bid.length) return YES;
+    if ([bid isEqualToString:@"com.apple.CarPlayApp"] ||
+        [bid isEqualToString:@"com.apple.CarPlayWallpaper"] ||
+        [bid isEqualToString:@"com.apple.CarPlaySplashScreen"] ||
+        [bid isEqualToString:@"com.apple.CarPlayTemplateUIHost"] ||
+        [bid isEqualToString:@"com.apple.InCallService"] ||
+        [bid isEqualToString:@"com.apple.Siri"] ||
+        [bid isEqualToString:@"com.apple.siri"] ||
+        [bid isEqualToString:@"com.apple.VoiceControl"] ||
+        [bid isEqualToString:@"com.apple.CarCamera"] ||
+        [bid isEqualToString:@"com.apple.CarClimate"] ||
+        [bid isEqualToString:@"com.apple.CarRadio"] ||
+        [bid isEqualToString:@"com.apple.MusicUIService"] ||
+        [bid isEqualToString:@"com.carplaysplit.app"]) {
+        return YES;
+    }
+    if ([bid hasPrefix:@"com.apple.CarPlay"] && ![bid isEqualToString:@"com.apple.CarPlaySettings"]) {
+        return YES;
+    }
+    return NO;
+}
+
+static void CPSSendNativeCarPlayAppsToSpringBoard(void) {
+    Class ctrlCls = NSClassFromString(@"DBApplicationController");
+    id ctrl = CPSSafeInvoke(ctrlCls, @"sharedInstance");
+    if (!ctrl) return;
+
+    NSMutableOrderedSet<NSString *> *bids = [NSMutableOrderedSet orderedSet];
+    NSArray *allApps = CPSSafeInvoke(ctrl, @"allApplications");
+    if ([allApps respondsToSelector:@selector(count)]) {
+        for (id app in allApps) {
+            NSString *bid = CPSSafeInvoke(app, @"bundleIdentifier");
+            if (!bid.length) {
+                id info = CPSSafeInvoke(app, @"appInfo") ?: CPSSafeInvoke(app, @"info");
+                bid = CPSSafeInvoke(info, @"bundleIdentifier");
+            }
+            if ([bid isKindOfClass:[NSString class]] && bid.length && !CPSIsInternalCarPlayHelperBundleID(bid)) {
+                [bids addObject:bid];
+            }
+        }
+    }
+
+    // Also include explicit stock CarPlay app accessors if present
+    for (NSString *acc in @[@"phoneApplication", @"mapsApplication", @"messagesApplication",
+                            @"musicApplication", @"calendarApplication", @"booksApplication", @"settingsApplication"]) {
+        id app = CPSSafeInvoke(ctrl, acc);
+        NSString *bid = CPSSafeInvoke(app, @"bundleIdentifier");
+        if (!bid.length) {
+            id info = CPSSafeInvoke(app, @"appInfo") ?: CPSSafeInvoke(app, @"info");
+            bid = CPSSafeInvoke(info, @"bundleIdentifier");
+        }
+        if ([bid isKindOfClass:[NSString class]] && bid.length && !CPSIsInternalCarPlayHelperBundleID(bid)) {
+            [bids addObject:bid];
+        }
+    }
+
+    if (bids.count == 0) return;
+    NSString *csv = [[bids array] componentsJoinedByString:@","];
+    // Cap packet cleanly below UDP 1400-byte MTU
+    if (csv.length > 1250) {
+        csv = [csv substringToIndex:1250];
+        NSRange lastComma = [csv rangeOfString:@"," options:NSBackwardsSearch];
+        if (lastComma.location != NSNotFound) csv = [csv substringToIndex:lastComma.location];
+    }
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_APPS|" stringByAppendingString:csv]);
+    CPSLog(@"CARPLAY", @"Reported %lu native CarPlay apps to SpringBoard", (unsigned long)bids.count);
+}
+
+static id CPSLookupDBApplicationForBundleID(id ctrl, NSString *bundleID) {
+    if (!ctrl || !bundleID.length) return nil;
+    id app = CPSSafeInvoke1(ctrl, @"applicationWithBundleIdentifier:", bundleID);
+    if (app) return app;
+    if ([bundleID isEqualToString:@"com.apple.mobilephone"]) return CPSSafeInvoke(ctrl, @"phoneApplication");
+    if ([bundleID isEqualToString:@"com.apple.Maps"]) return CPSSafeInvoke(ctrl, @"mapsApplication");
+    if ([bundleID isEqualToString:@"com.apple.MobileSMS"]) return CPSSafeInvoke(ctrl, @"messagesApplication");
+    if ([bundleID isEqualToString:@"com.apple.Music"]) return CPSSafeInvoke(ctrl, @"musicApplication");
+    if ([bundleID isEqualToString:@"com.apple.mobilecal"]) return CPSSafeInvoke(ctrl, @"calendarApplication");
+    if ([bundleID isEqualToString:@"com.apple.iBooks"]) return CPSSafeInvoke(ctrl, @"booksApplication");
+    if ([bundleID isEqualToString:@"com.apple.CarPlaySettings"] || [bundleID isEqualToString:@"com.apple.Preferences"]) {
+        return CPSSafeInvoke(ctrl, @"settingsApplication") ?: CPSSafeInvoke(ctrl, @"autoSettingsApplication");
+    }
+    return nil;
+}
+
+static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
+    if (!bundleID.length) return;
+    id d = gCurrentDashboard;
+    id ctrl = CPSSafeInvoke(NSClassFromString(@"DBApplicationController"), @"sharedInstance");
+    id app = CPSLookupDBApplicationForBundleID(ctrl, bundleID);
+    id ws = CPSSafeInvoke(d, @"workspace");
+
+    BOOL requested = NO;
+    @try {
+        Class reqCls = NSClassFromString(@"DBWorkspaceStateChangeRequest");
+        Class itemCls = NSClassFromString(@"DBDashboardWorkspaceStateApplicationSceneChangeItem");
+        Class entCls = NSClassFromString(@"DBDashboardApplicationSceneEntity");
+
+        if (ws && reqCls && itemCls && app) {
+            id item = nil;
+            SEL initWithApp = NSSelectorFromString(@"initWithApplication:");
+            SEL initWithAppAct = NSSelectorFromString(@"initWithApplication:activationSettings:");
+            SEL initWithEnt = NSSelectorFromString(@"initWithEntity:");
+
+            if ([itemCls instancesRespondToSelector:initWithApp]) {
+                item = ((id (*)(id, SEL, id))objc_msgSend)([itemCls alloc], initWithApp, app);
+            } else if ([itemCls instancesRespondToSelector:initWithAppAct]) {
+                item = ((id (*)(id, SEL, id, id))objc_msgSend)([itemCls alloc], initWithAppAct, app, nil);
+            } else if (entCls && [itemCls instancesRespondToSelector:initWithEnt]) {
+                id ent = CPSSafeInvoke1(entCls, @"applicationSceneEntityForApplication:", app);
+                if (!ent && [entCls instancesRespondToSelector:initWithApp]) {
+                    ent = ((id (*)(id, SEL, id))objc_msgSend)([entCls alloc], initWithApp, app);
+                }
+                if (ent) {
+                    item = ((id (*)(id, SEL, id))objc_msgSend)([itemCls alloc], initWithEnt, ent);
+                }
+            } else {
+                item = [[itemCls alloc] init];
+                if (item) {
+                    if ([item respondsToSelector:NSSelectorFromString(@"setApplication:")]) {
+                        CPSSafeInvokeVoid1(item, @"setApplication:", app);
+                    } else if (entCls && [item respondsToSelector:NSSelectorFromString(@"setEntity:")]) {
+                        id ent = CPSSafeInvoke1(entCls, @"applicationSceneEntityForApplication:", app);
+                        if (ent) CPSSafeInvokeVoid1(item, @"setEntity:", ent);
+                    }
+                }
+            }
+
+            if (item) {
+                id req = [[reqCls alloc] init];
+                if (req && [req respondsToSelector:NSSelectorFromString(@"addChangeItem:")] &&
+                    [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
+                    CPSSafeInvokeVoid1(req, @"addChangeItem:", item);
+                    CPSSafeInvokeVoid1(ws, @"requestStateChange:", req);
+                    requested = YES;
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        CPSLog(@"CARPLAY", @"Native launch exception for %@: %@", bundleID, e.reason);
+    }
+
+    CPSLog(@"CARPLAY", @"Native CarPlay launch %@ (app=%d ws=%d requested=%d)",
+           bundleID, app ? 1 : 0, ws ? 1 : 0, requested ? 1 : 0);
+
+    if (!requested) {
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_LAUNCH_FAIL|" stringByAppendingString:bundleID]);
+        return;
+    }
+
+    // Verify native transition took effect; if CarPlay did not switch to an app, notify SpringBoard to fall back cleanly
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id dashNow = gCurrentDashboard;
+        if (dashNow && !CPSSafeInvokeBool(dashNow, @"showingApp", YES)) {
+            CPSLog(@"CARPLAY", @"Native launch %@ did not enter showingApp -> signaling SpringBoard fallback", bundleID);
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_LAUNCH_FAIL|" stringByAppendingString:bundleID]);
+        }
+    });
 }
 
 static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
@@ -66,45 +268,41 @@ static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
         id rootVC = CPSSafeInvoke(d, @"rootViewController");
         if ([rootVC isKindOfClass:[UIViewController class]]) {
             gDashboardRootVC = rootVC;
-        }
-        id layoutEngine = CPSSafeInvoke(rootVC, @"layoutEngine");
-
-        // iOS 26.0.1 primaryDockWindowFrame / dockHostWindowFrame (with iOS 15-18 statusBarWindowFrame fallback)
-        CGRect sbFrame = CPSSafeInvokeRect(rootVC, @"primaryDockWindowFrame", CGRectZero);
-        if (CGRectIsEmpty(sbFrame)) {
-            sbFrame = CPSSafeInvokeRect(layoutEngine, @"primaryDockWindowFrame", CGRectZero);
-        }
-        if (CGRectIsEmpty(sbFrame)) {
-            sbFrame = CPSSafeInvokeRect(layoutEngine, @"dockHostWindowFrame", CGRectZero);
-        }
-        if (CGRectIsEmpty(sbFrame)) {
-            sbFrame = CPSSafeInvokeRect(layoutEngine, @"statusBarWindowFrame", CGRectZero);
-        }
-        if (CGRectIsEmpty(sbFrame)) {
-            UIWindow *sbWin = CPSSafeInvoke(d, @"statusBarWindow");
-            if ([sbWin isKindOfClass:[UIWindow class]] && !CGRectIsEmpty(sbWin.frame)) {
-                sbFrame = sbWin.frame;
-            }
+            CPSHideNativeDockViewsInRootVC(rootVC);
         }
 
-        CGRect safeInsetArea = CPSSafeInvokeRect(env, @"currentStatusBarInsetSafeViewAreaFrame", CGRectZero);
-        if (safeInsetArea.size.width >= 160.0 && safeInsetArea.size.height >= 140.0) {
-            contentFrame = safeInsetArea;
-        } else if (!CGRectIsEmpty(sbFrame) && sbFrame.size.width < fullBounds.size.width * 0.30) {
-            if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(fullBounds)) {
-                CGFloat cutX = CGRectGetMaxX(sbFrame);
-                contentFrame = CGRectMake(cutX, fullBounds.origin.y, MAX(160.0, CGRectGetMaxX(fullBounds) - cutX), fullBounds.size.height);
-                dockRight = NO;
-            } else {
-                contentFrame = CGRectMake(fullBounds.origin.x, fullBounds.origin.y, MAX(160.0, sbFrame.origin.x - fullBounds.origin.x), fullBounds.size.height);
-                dockRight = YES;
-            }
+        if (CPSNativeDockShouldBeHidden()) {
+            // Native CarPlay Dock is hidden -> full display is owned cleanly by CarPlaySplit Dock + Unified Home
+            contentFrame = fullBounds;
         } else {
-            // Hard Dock Reservation Invariant: never cover the CarPlay Dock even on early attach ticks
-            CGFloat dockW = (fullBounds.size.height < 400.0) ? 45.0 : 54.0;
-            contentFrame = dockRight
-                ? CGRectMake(fullBounds.origin.x, fullBounds.origin.y, MAX(160.0, fullBounds.size.width - dockW), fullBounds.size.height)
-                : CGRectMake(fullBounds.origin.x + dockW, fullBounds.origin.y, MAX(160.0, fullBounds.size.width - dockW), fullBounds.size.height);
+            id layoutEngine = CPSSafeInvoke(rootVC, @"layoutEngine");
+            CGRect sbFrame = CPSSafeInvokeRect(rootVC, @"primaryDockWindowFrame", CGRectZero);
+            if (CGRectIsEmpty(sbFrame)) sbFrame = CPSSafeInvokeRect(layoutEngine, @"primaryDockWindowFrame", CGRectZero);
+            if (CGRectIsEmpty(sbFrame)) sbFrame = CPSSafeInvokeRect(layoutEngine, @"dockHostWindowFrame", CGRectZero);
+            if (CGRectIsEmpty(sbFrame)) sbFrame = CPSSafeInvokeRect(layoutEngine, @"statusBarWindowFrame", CGRectZero);
+            if (CGRectIsEmpty(sbFrame)) {
+                UIWindow *sbWin = CPSSafeInvoke(d, @"statusBarWindow");
+                if ([sbWin isKindOfClass:[UIWindow class]] && !CGRectIsEmpty(sbWin.frame)) sbFrame = sbWin.frame;
+            }
+
+            CGRect safeInsetArea = CPSSafeInvokeRect(env, @"currentStatusBarInsetSafeViewAreaFrame", CGRectZero);
+            if (safeInsetArea.size.width >= 160.0 && safeInsetArea.size.height >= 140.0) {
+                contentFrame = safeInsetArea;
+            } else if (!CGRectIsEmpty(sbFrame) && sbFrame.size.width < fullBounds.size.width * 0.30) {
+                if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(fullBounds)) {
+                    CGFloat cutX = CGRectGetMaxX(sbFrame);
+                    contentFrame = CGRectMake(cutX, fullBounds.origin.y, MAX(160.0, CGRectGetMaxX(fullBounds) - cutX), fullBounds.size.height);
+                    dockRight = NO;
+                } else {
+                    contentFrame = CGRectMake(fullBounds.origin.x, fullBounds.origin.y, MAX(160.0, sbFrame.origin.x - fullBounds.origin.x), fullBounds.size.height);
+                    dockRight = YES;
+                }
+            } else {
+                CGFloat dockW = (fullBounds.size.height < 400.0) ? 45.0 : 54.0;
+                contentFrame = dockRight
+                    ? CGRectMake(fullBounds.origin.x, fullBounds.origin.y, MAX(160.0, fullBounds.size.width - dockW), fullBounds.size.height)
+                    : CGRectMake(fullBounds.origin.x + dockW, fullBounds.origin.y, MAX(160.0, fullBounds.size.width - dockW), fullBounds.size.height);
+            }
         }
     }
 
@@ -125,8 +323,6 @@ static void CPSSwitchHomeVCToAppGridIfOnDashboard(id dash, id rootVC) {
         BOOL onToday = CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
                        CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO);
         NSInteger pageIdx = CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1);
-        CPSLog(@"CARPLAY", @"HomeVC state: class=%@ onToday=%d pageIdx=%ld",
-               NSStringFromClass([homeVC class]), onToday ? 1 : 0, (long)pageIdx);
         if (onToday) {
             SEL setTodayAnim = NSSelectorFromString(@"setTodayViewVisible:animated:");
             SEL setToday = NSSelectorFromString(@"setTodayViewVisible:");
@@ -190,42 +386,10 @@ static void CPSNavigateCarPlayToAppGridHome(void) {
                 } else if ([d respondsToSelector:NSSelectorFromString(@"handleHomeEvent")]) {
                     CPSSafeInvokeVoid(d, @"handleHomeEvent");
                 }
-            } else {
-                // Verify workspace transition succeeded; if still showingApp after 0.16s, invoke _handleReturnToHomeScreenEvent:
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (CPSSafeInvokeBool(d, @"showingApp", NO)) {
-                        @try {
-                            if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
-                                CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
-                                CPSLog(@"CARPLAY", @"GoHome fallback _handleReturnToHomeScreenEvent: invoked");
-                            }
-                        } @catch (__unused NSException *e) {}
-                    }
-                });
             }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.34 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 CPSSwitchHomeVCToAppGridIfOnDashboard(d, rootVC);
             });
-        } else {
-            // Already on CarPlay Home: ensure App Icons Grid page is shown (not Dashboard widgets)
-            id homeVC = CPSSafeInvoke(rootVC, @"homeViewController");
-            BOOL hasTodaySel = (homeVC && ([homeVC respondsToSelector:NSSelectorFromString(@"todayViewVisible")] ||
-                                           [homeVC respondsToSelector:NSSelectorFromString(@"isTodayViewVisible")]));
-            BOOL hasPageSel  = (homeVC && [homeVC respondsToSelector:NSSelectorFromString(@"currentPageIndex")]);
-            BOOL onToday = hasTodaySel && (CPSSafeInvokeBool(homeVC, @"todayViewVisible", NO) ||
-                                           CPSSafeInvokeBool(homeVC, @"isTodayViewVisible", NO));
-            NSInteger pageIdx = hasPageSel ? CPSSafeInvokeInt(homeVC, @"currentPageIndex", -1) : -1;
-
-            if (onToday || pageIdx == 0) {
-                CPSSwitchHomeVCToAppGridIfOnDashboard(d, rootVC);
-            } else if (!hasTodaySel && !hasPageSel) {
-                // iOS 26 DBDashboardHomeViewController does not expose legacy todayViewVisible/currentPageIndex;
-                // invoke native _handleReturnToHomeScreenEvent: to toggle off Dashboard widgets onto App Icons Grid!
-                if ([d respondsToSelector:NSSelectorFromString(@"_handleReturnToHomeScreenEvent:")]) {
-                    CPSSafeInvokeVoid1(d, @"_handleReturnToHomeScreenEvent:", nil);
-                    usedWorkspace = YES;
-                }
-            }
         }
     } @catch (NSException *e) {
         CPSLog(@"CARPLAY", @"GoHome exception: %@", e.reason);
@@ -273,6 +437,27 @@ static void CPSStartCarPlayUDPListener(void) {
                         CPSApplyHybridInsetsToRootVC();
                     });
                 }
+            } else if ([msg hasPrefix:@"SB_DOCK_INSET|"]) {
+                NSArray<NSString *> *parts = [msg componentsSeparatedByString:@"|"];
+                if (parts.count >= 5) {
+                    UIEdgeInsets ins = UIEdgeInsetsMake([parts[2] doubleValue],
+                                                        [parts[1] doubleValue],
+                                                        [parts[4] doubleValue],
+                                                        [parts[3] doubleValue]);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        gCPSDockInsets = ins;
+                        CPSApplyHybridInsetsToRootVC();
+                    });
+                }
+            } else if ([msg hasPrefix:@"SB_LAUNCH_NATIVE|"]) {
+                NSString *bid = [msg substringFromIndex:17];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    CPSLaunchNativeCarPlayApp(bid);
+                });
+            } else if ([msg isEqualToString:@"SB_REQ_NATIVE_APPS"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    CPSSendNativeCarPlayAppsToSpringBoard();
+                });
             } else if ([msg isEqualToString:@"SB_GO_HOME"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     gCPSHybridActive = NO;
@@ -299,6 +484,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
         gCurrentDashboard = obj;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             CPSSendMetricsToSpringBoard(obj, @"initWithRootScene");
+            CPSSendNativeCarPlayAppsToSpringBoard();
         });
     }
     return obj;
@@ -309,6 +495,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     gCurrentDashboard = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CPSSendMetricsToSpringBoard(self, @"startupHome");
+        CPSSendNativeCarPlayAppsToSpringBoard();
     });
 }
 
@@ -341,6 +528,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     gCurrentDashboard = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CPSSendMetricsToSpringBoard(self, @"handleConnect");
+        CPSSendNativeCarPlayAppsToSpringBoard();
     });
 }
 
@@ -373,16 +561,98 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     gDashboardRootVC = (UIViewController *)self;
     CPSApplyHybridInsetsToRootVC();
     CPSSendMetricsToSpringBoard(gCurrentDashboard, @"rootVCDidAppear");
+    CPSSendNativeCarPlayAppsToSpringBoard();
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
     gDashboardRootVC = (UIViewController *)self;
+    CPSHideNativeDockViewsInRootVC((UIViewController *)self);
 }
 
 %end
 
 %end // DB_ROOTVC_HOOKS
+
+%group DB_APPDOCK_HOOKS
+
+%hook DBAppDockViewController
+
+- (void)viewDidLoad {
+    %orig;
+    if (CPSNativeDockShouldBeHidden()) {
+        UIView *v = CPSSafeInvoke(self, @"view");
+        if ([v isKindOfClass:[UIView class]]) {
+            v.hidden = YES;
+            v.alpha = 0.0;
+            v.userInteractionEnabled = NO;
+        }
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    BOOL hide = CPSNativeDockShouldBeHidden();
+    UIView *v = CPSSafeInvoke(self, @"view");
+    if ([v isKindOfClass:[UIView class]]) {
+        v.hidden = hide;
+        v.alpha = hide ? 0.0 : 1.0;
+        v.userInteractionEnabled = !hide;
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    BOOL hide = CPSNativeDockShouldBeHidden();
+    UIView *v = CPSSafeInvoke(self, @"view");
+    if ([v isKindOfClass:[UIView class]]) {
+        v.hidden = hide;
+        v.alpha = hide ? 0.0 : 1.0;
+        v.userInteractionEnabled = !hide;
+    }
+}
+
+%end
+
+%end // DB_APPDOCK_HOOKS
+
+%group DB_LAYOUT_HOOKS
+
+%hook DBDashboardLayoutEngine
+
++ (double)dockShortAxisLengthForSafeAreaSize:(CGSize)sz statusBarEdge:(NSUInteger)edge {
+    if (CPSNativeDockShouldBeHidden()) return 0.0;
+    return %orig;
+}
+
++ (double)dockShortAxisMarginForSafeAreaSize:(CGSize)sz statusBarEdge:(NSUInteger)edge {
+    if (CPSNativeDockShouldBeHidden()) return 0.0;
+    return %orig;
+}
+
+- (UIEdgeInsets)statusBarInsets {
+    if (CPSNativeDockShouldBeHidden()) return UIEdgeInsetsZero;
+    return %orig;
+}
+
+- (CGRect)primaryDockWindowFrame {
+    if (CPSNativeDockShouldBeHidden()) return CGRectZero;
+    return %orig;
+}
+
+- (CGRect)dockHostWindowFrame {
+    if (CPSNativeDockShouldBeHidden()) return CGRectZero;
+    return %orig;
+}
+
+- (CGRect)dockHostSceneFrame {
+    if (CPSNativeDockShouldBeHidden()) return CGRectZero;
+    return %orig;
+}
+
+%end
+
+%end // DB_LAYOUT_HOOKS
 
 %ctor {
     if (![[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.CarPlayApp"]) {
@@ -395,6 +665,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     static int sCPPrefsTok = 0;
     notify_register_dispatch(kCPSDarwinPrefsChanged, &sCPPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
         [[CPSPreferences sharedInstance] reload];
+        CPSApplyHybridInsetsToRootVC();
         if (gCurrentDashboard) {
             CPSSendMetricsToSpringBoard(gCurrentDashboard, @"prefsChanged");
         }
@@ -406,12 +677,21 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     }
     if (NSClassFromString(@"DBDashboardRootViewController")) {
         %init(DB_ROOTVC_HOOKS);
-        CPSLog(@"CARPLAY", @"Hooked DBDashboardRootViewController for Hybrid safe-area insets");
+        CPSLog(@"CARPLAY", @"Hooked DBDashboardRootViewController for Hybrid & custom Dock safe-area insets");
+    }
+    if (NSClassFromString(@"DBAppDockViewController")) {
+        %init(DB_APPDOCK_HOOKS);
+        CPSLog(@"CARPLAY", @"Hooked DBAppDockViewController to hide native CarPlay Dock when tweak Dock is active");
+    }
+    if (NSClassFromString(@"DBDashboardLayoutEngine")) {
+        %init(DB_LAYOUT_HOOKS);
+        CPSLog(@"CARPLAY", @"Hooked DBDashboardLayoutEngine to reclaim native CarPlay Dock space");
     }
 
     // Auto-run read-only CarPlayApp probe 3.5s after launch so user has iOS 26.0.1 DashBoard dump ready in Settings
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [CPSRuntimeInspector runProbeForCurrentProcessAndSave];
         CPSSendMetricsToSpringBoard(gCurrentDashboard, @"ctorReady");
+        CPSSendNativeCarPlayAppsToSpringBoard();
     });
 }

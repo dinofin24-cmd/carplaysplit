@@ -137,6 +137,9 @@ static void CPSAppendPrefixSearch(NSMutableString *out, NSArray<NSString *> *pre
         CPSAppendClassDump(out, @"DBDashboardLayoutEngine", @[@"statusBar", @"area", @"frame", @"inset"]);
         CPSAppendClassDump(out, @"DBEnvironmentConfiguration", @[@"viewArea", @"wireless", @"rightHand", @"screen", @"display"]);
         CPSAppendClassDump(out, @"DBApplicationController", @[@"shared", @"app", @"library"]);
+        CPSAppendClassDump(out, @"DBDashboardWorkspaceStateApplicationSceneChangeItem", @[@"init", @"app", @"entity", @"activation", @"scene"]);
+        CPSAppendClassDump(out, @"DBDashboardApplicationSceneEntity", @[@"init", @"app", @"entity", @"scene"]);
+        CPSAppendClassDump(out, @"DBAppDockViewController", @[@"view", @"dock", @"hide", @"item"]);
         CPSAppendPrefixSearch(out, @[@"DBDashboard", @"DBRootStatusBar", @"DBAppDock", @"DBWorkspace", @"DBEnvironment", @"CARApplication", @"CARDashboard"]);
 
         NSString *dir = [kCPSProbeCPPath stringByDeletingLastPathComponent];

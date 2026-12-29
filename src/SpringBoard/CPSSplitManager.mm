@@ -9,6 +9,7 @@
 @property (nonatomic, strong) CPSSplitRootWindow *rootWindow;
 @property (nonatomic, strong) NSMutableSet<NSString *> *hostedBundleIDs;
 @property (nonatomic, strong) NSMutableSet<NSString *> *usedNavBundlesThisSession;
+@property (nonatomic, strong) NSSet<NSString *> *nativeCarPlayBundleIDs;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL carScreenTemporarilyUnavailable;
 @property (nonatomic, assign) int carPlayActiveToken;
@@ -344,7 +345,9 @@ static float (*CPSGetBacklightFn(void))(void) {
             self.rootWindow.leftPane.delegate = self;
             self.rootWindow.rightPane.delegate = self;
             self.rootWindow.splitRatio = prefs.defaultSplitRatio;
+            [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
             [self.rootWindow show];
+            [[CPSIPCBridge sharedInstance] requestNativeAppsFromCarPlayApp];
             CPSLog(@"CARPLAY", @"Attached CPSSplitRootWindow to live CarPlay display");
         }
     } else if (self.debugSimulatorActive) {
@@ -354,6 +357,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             self.rootWindow.leftPane.delegate = self;
             self.rootWindow.rightPane.delegate = self;
             self.rootWindow.splitRatio = prefs.defaultSplitRatio;
+            [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
             [self.rootWindow show];
             CPSLog(@"CARPLAY", @"Attached FULL-SCREEN LANDSCAPE CarPlay Simulator on main iPhone screen");
         }
@@ -632,6 +636,7 @@ static float (*CPSGetBacklightFn(void))(void) {
                  target:(CPSPickerTarget)target {
     if (!bundleID.length) return;
     self.splitCollapsedToHome = NO;
+    window.unifiedHomeVisible = NO;
 
     if ((target == CPSPickerTargetLeft) && [window.rightPane.bundleIdentifier isEqualToString:bundleID]) {
         [window.rightPane teardown];
@@ -702,9 +707,33 @@ static float (*CPSGetBacklightFn(void))(void) {
     [[CPSIPCBridge sharedInstance] sendCommand:cmd toBundleID:bundleID];
 }
 
+- (BOOL)isNativeCarPlayBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    if ([self.nativeCarPlayBundleIDs containsObject:bundleID]) return YES;
+    static NSSet<NSString *> *sFallbackNative = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sFallbackNative = [NSSet setWithArray:@[
+            @"vn.vietmap.live", @"com.vietmap.live", @"com.google.Maps", @"com.waze.iphone",
+            @"com.apple.Maps", @"com.apple.mobilephone", @"com.apple.MobileSMS", @"com.apple.Music",
+            @"com.apple.mobilecal", @"com.apple.podcasts", @"com.apple.iBooks", @"com.apple.CarPlaySettings",
+            @"com.spotify.client", @"vn.com.vng.zingmp3", @"vn.com.vng.zalo"
+        ]];
+    });
+    return [sFallbackNative containsObject:bundleID];
+}
+
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didTapDockAppBundleID:(NSString *)bundleID displayName:(NSString *)displayName {
     if (!bundleID.length) return;
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
+
+    if (window.unifiedHomeVisible || window.layoutMode == CPSLayoutModeOff) {
+        if (!window.isDebugMainScreen && [self isNativeCarPlayBundleID:bundleID]) {
+            [self splitRootWindow:window didTapUnifiedHomeAppBundleID:bundleID displayName:displayName isNativeCarPlay:YES];
+            return;
+        }
+        window.unifiedHomeVisible = NO;
+    }
 
     // Respect Hybrid / 1-Screen modes directly when tapping a pinned Dock app
     if (window.layoutMode == CPSLayoutModeHybridLeftNative) {
@@ -783,36 +812,18 @@ static float (*CPSGetBacklightFn(void))(void) {
 - (void)splitRootWindowDidTapDockHome:(CPSSplitRootWindow *)window {
     [window hideKeyboard];
     [window dismissLayoutMenu];
+    [window dismissAppPicker];
 
-    if (window.isDebugMainScreen) {
-        // Desk Simulator has no CarPlayApp behind it: collapse panes and show App Grid directly
-        if (window.layoutMode != CPSLayoutModeOff) {
-            self.savedModeBeforeHome = window.layoutMode;
-            self.splitCollapsedToHome = YES;
-            window.cinemaFullscreenActive = NO;
-            window.layoutMode = CPSLayoutModeOff;
-            [window relayoutAnimated:YES];
-            [self rebuildHostedSetAndSync];
-        }
-        CPSPreferences *prefs = [CPSPreferences sharedInstance];
-        CPSPickerTarget defTarget = (prefs.defaultLayoutMode == CPSLayoutModeSingle)
-            ? CPSPickerTargetFull : CPSPickerTargetLeft;
-        [window presentAppPickerForTarget:defTarget];
-        CPSLog(@"HOME", @"Dock Home tapped (Simulator) -> showing App Grid picker");
-        return;
-    }
-
-    // Real CarPlay: ALWAYS collapse split panes & navigate CarPlayApp to native CarPlay App Icons Grid
     if (window.layoutMode != CPSLayoutModeOff) {
         self.savedModeBeforeHome = window.layoutMode;
     }
     self.splitCollapsedToHome = YES;
     window.cinemaFullscreenActive = NO;
     window.layoutMode = CPSLayoutModeOff;
-    [window relayoutAnimated:YES];
+    [window reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
+    [window setUnifiedHomeVisible:YES animated:YES];
     [self rebuildHostedSetAndSync];
-    [[CPSIPCBridge sharedInstance] sendGoHomeToCarPlayApp];
-    CPSLog(@"HOME", @"Dock Home tapped -> collapsed split panes & sent SB_GO_HOME to CarPlayApp");
+    CPSLog(@"HOME", @"Dock Home tapped -> showing Unified 2x4 Home Screen");
 }
 
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectLayoutModeFromMenu:(CPSLayoutMode)mode {
@@ -820,6 +831,7 @@ static float (*CPSGetBacklightFn(void))(void) {
     [window dismissLayoutMenu];
     self.splitCollapsedToHome = NO;
     window.cinemaFullscreenActive = NO;
+    window.unifiedHomeVisible = NO;
 
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSString *leftBid = [window.leftPane.bundleIdentifier copy];
@@ -932,6 +944,57 @@ static float (*CPSGetBacklightFn(void))(void) {
     [self syncAllClientStates];
 }
 
+- (void)splitRootWindow:(CPSSplitRootWindow *)window
+didTapUnifiedHomeAppBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+        isNativeCarPlay:(BOOL)isNativeCarPlay {
+    if (!bundleID.length) return;
+    [window hideKeyboard];
+    [window dismissLayoutMenu];
+    [window dismissAppPicker];
+
+    if (isNativeCarPlay && !window.isDebugMainScreen) {
+        // Launch natively on CarPlay (crisp OEM CarPlay UI, zero extra RAM!) and hide Unified Home overlay
+        self.splitCollapsedToHome = NO;
+        window.cinemaFullscreenActive = NO;
+        window.layoutMode = CPSLayoutModeOff;
+        [window setUnifiedHomeVisible:NO animated:YES];
+        [self rebuildHostedSetAndSync];
+        [[CPSIPCBridge sharedInstance] sendLaunchNativeAppToCarPlayApp:bundleID];
+        CPSLog(@"HOME", @"Unified Home tap -> launching native CarPlay app %@", bundleID);
+        return;
+    }
+
+    // UI-Phone / tweak app (or Desk Simulator): hide Unified Home and open cleanly in preferred layout
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    CPSPickerTarget target = CPSPickerTargetFull;
+    if (!window.isDebugMainScreen && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative) {
+        target = CPSPickerTargetHybridRight;
+    } else if (prefs.defaultLayoutMode == CPSLayoutModeDualSplit) {
+        target = CPSPickerTargetLeft;
+    }
+    [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:target];
+    CPSLog(@"HOME", @"Unified Home tap -> opening tweak app %@ (target=%ld)", bundleID, (long)target);
+}
+
+- (void)splitRootWindow:(CPSSplitRootWindow *)window
+didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+                 target:(CPSPickerTarget)target
+           launchNative:(BOOL)launchNative {
+    if (!bundleID.length) return;
+    if (launchNative && !window.isDebugMainScreen) {
+        [self splitRootWindow:window didTapUnifiedHomeAppBundleID:bundleID displayName:displayName isNativeCarPlay:YES];
+        return;
+    }
+    [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:target];
+}
+
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didChangeCarPlayDockInsets:(UIEdgeInsets)insets {
+    if (window.isDebugMainScreen) return;
+    [[CPSIPCBridge sharedInstance] sendDockInsetsToCarPlayApp:insets];
+}
+
 #pragma mark - CPSPaneControllerDelegate
 
 - (void)paneControllerDidRequestClose:(CPSPaneController *)pane {
@@ -946,14 +1009,13 @@ static float (*CPSGetBacklightFn(void))(void) {
     BOOL leftHas = (self.rootWindow.leftPane.bundleIdentifier.length > 0);
     BOOL rightHas = (self.rootWindow.rightPane.bundleIdentifier.length > 0);
 
-    if (self.rootWindow.isDebugMainScreen) {
-        self.rootWindow.layoutMode = CPSLayoutModeDualSplit;
-    } else if (!leftHas && !rightHas) {
+    if (!leftHas && !rightHas) {
         self.rootWindow.layoutMode = CPSLayoutModeOff;
+        self.rootWindow.unifiedHomeVisible = YES;
     } else if (leftHas && !rightHas) {
         self.rootWindow.layoutMode = CPSLayoutModeSingle;
     } else if (!leftHas && rightHas) {
-        self.rootWindow.layoutMode = CPSLayoutModeHybridLeftNative;
+        self.rootWindow.layoutMode = self.rootWindow.isDebugMainScreen ? CPSLayoutModeDualSplit : CPSLayoutModeHybridLeftNative;
     }
     [self.rootWindow relayoutAnimated:YES];
     [self rebuildHostedSetAndSync];
@@ -989,6 +1051,22 @@ static float (*CPSGetBacklightFn(void))(void) {
                                              screenID:(NSString *)screenID {
     [self handleCarPlayConnectionChanged];
     [self.rootWindow updateCarPlayMetricsContentFrame:contentFrame fullBounds:fullBounds dockRight:dockRight];
+}
+
+- (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs {
+    if (!bundleIDs.count) return;
+    self.nativeCarPlayBundleIDs = [bundleIDs copy];
+    if (self.rootWindow) {
+        [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
+    }
+}
+
+- (void)ipcBridgeDidReceiveNativeLaunchFailureForBundleID:(NSString *)bundleID {
+    if (!bundleID.length || !self.rootWindow || self.rootWindow.isDebugMainScreen) return;
+    if ([bundleID isEqualToString:@"com.apple.CarPlaySettings"]) return;
+    CPSLog(@"HOME", @"Native launch fallback -> opening %@ in 1-Screen UI-Phone pane", bundleID);
+    NSString *name = [[bundleID componentsSeparatedByString:@"."] lastObject] ?: bundleID;
+    [self splitRootWindow:self.rootWindow didSelectBundleID:bundleID displayName:name target:CPSPickerTargetFull];
 }
 
 - (void)ipcBridgeDidReceiveCarPlayScreenUnavailable {

@@ -95,6 +95,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign, readwrite) BOOL isDebugMainScreen;
 @property (nonatomic, strong, readwrite) CPSPaneController *leftPane;
 @property (nonatomic, strong, readwrite) CPSPaneController *rightPane;
+@property (nonatomic, strong, readwrite) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readwrite) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readwrite) CPSOnCarKeyboardView *keyboardView;
 @property (nonatomic, strong, readwrite) CPSCustomDockView *dockView;
@@ -120,6 +121,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) NSTimer *dockAutoHideTimer;
 @property (nonatomic, strong) UIView *dockEdgeRevealStrip;
 @property (nonatomic, strong) UIView *dockEdgeHandlePill;
+@property (nonatomic, assign) UIEdgeInsets lastReportedDockInsets;
+@property (nonatomic, assign) BOOL hasReportedDockInsets;
 @property (nonatomic, strong) UIButton *debugCloseButton;
 @property (nonatomic, strong) CPSAppPickerView *appPickerView;
 @property (nonatomic, assign) BOOL pickerVisible;
@@ -134,7 +137,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self = [super init];
     if (self) {
         _isDebugMainScreen = debugOnMainScreen;
-        _layoutMode = debugOnMainScreen ? CPSLayoutModeDualSplit : CPSLayoutModeOff;
+        _layoutMode = CPSLayoutModeOff;
+        _unifiedHomeVisible = YES;
         _splitRatio = 0.50;
         _cinemaZoomMode = CPSCinemaZoomFit100;
 
@@ -142,7 +146,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
         CGRect b = self.nativeWindow.bounds;
         _carFullBounds = b;
-        if (debugOnMainScreen) {
+        if (debugOnMainScreen || [CPSPreferences sharedInstance].dockEnabled) {
             _carContentFrame = b;
         } else {
             _carContentFrame = CGRectMake(kCPSDefaultDockW, 0, MAX(120.0, b.size.width - kCPSDefaultDockW), b.size.height);
@@ -243,6 +247,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _rightPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideRight];
     [_canvasView addSubview:_leftPane.view];
     [_canvasView addSubview:_rightPane.view];
+
+    _unifiedHomeView = [[CPSUnifiedHomeView alloc] initWithFrame:CGRectZero];
+    _unifiedHomeView.delegate = self;
+    _unifiedHomeView.hidden = !_unifiedHomeVisible;
+    [_canvasView addSubview:_unifiedHomeView];
 
     // Divider
     _dividerView = [[UIView alloc] initWithFrame:CGRectZero];
@@ -484,6 +493,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (!self.layoutButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
     if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
     if (!self.floatingPill.hidden && CGRectContainsPoint(CGRectInset(self.floatingPill.frame, -6.0, -6.0), pt)) return YES;
+    if (self.unifiedHomeVisible && CGRectContainsPoint(self.unifiedHomeView.frame, pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
 
     switch (self.layoutMode) {
@@ -531,6 +541,19 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         [self scheduleDockAutoHideAfter:4.5];
     }
     [self relayoutAnimated:NO];
+}
+
+- (void)reloadUnifiedHomeAppsWithNativeBundleIDs:(NSSet<NSString *> *)nativeBundleIDs {
+    [self.unifiedHomeView reloadAppsWithNativeBundleIDs:nativeBundleIDs];
+}
+
+- (void)setUnifiedHomeVisible:(BOOL)visible animated:(BOOL)animated {
+    if (_unifiedHomeVisible == visible && self.unifiedHomeView.hidden == !visible) return;
+    _unifiedHomeVisible = visible;
+    if (!visible) {
+        [self.unifiedHomeView dismissActionMenu];
+    }
+    [self relayoutAnimated:animated];
 }
 
 - (CGRect)usableRectForFullBounds:(CGRect)full dockFrameOut:(CGRect *)dockFrameOut {
@@ -617,6 +640,26 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dockView.userInteractionEnabled = !dockIsAutoHidden;
         }
 
+        // Sync tweak Dock safe-area inset to CarPlayApp so native CarPlay apps align cleanly beside our Dock
+        if (!self.isDebugMainScreen) {
+            UIEdgeInsets dockIns = UIEdgeInsetsZero;
+            if (showDock && !dockIsAutoHidden) {
+                switch (prefs.dockPosition) {
+                    case CPSDockPositionLeft:   dockIns.left   = MAX(0.0, usable.origin.x - full.origin.x); break;
+                    case CPSDockPositionRight:  dockIns.right  = MAX(0.0, CGRectGetMaxX(full) - CGRectGetMaxX(usable)); break;
+                    case CPSDockPositionTop:    dockIns.top    = MAX(0.0, usable.origin.y - full.origin.y); break;
+                    case CPSDockPositionBottom: dockIns.bottom = MAX(0.0, CGRectGetMaxY(full) - CGRectGetMaxY(usable)); break;
+                }
+            }
+            if (!self.hasReportedDockInsets || !UIEdgeInsetsEqualToEdgeInsets(dockIns, self.lastReportedDockInsets)) {
+                self.hasReportedDockInsets = YES;
+                self.lastReportedDockInsets = dockIns;
+                if ([self.delegate respondsToSelector:@selector(splitRootWindow:didChangeCarPlayDockInsets:)]) {
+                    [self.delegate splitRootWindow:self didChangeCarPlayDockInsets:dockIns];
+                }
+            }
+        }
+
         // Edge-swipe reveal zone along active Dock edge ONLY when Dock is auto-hidden
         self.dockEdgeRevealStrip.hidden = !dockIsAutoHidden;
         if (dockIsAutoHidden) {
@@ -655,6 +698,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dockEdgeHandlePill.frame = pf;
             self.dockEdgeHandlePill.layer.cornerRadius = pillThick * 0.5;
         }
+
+        // Unified 2x4 Home Screen fills entire usable area beside tweak Dock (and full screen when Dock hides)
+        self.unifiedHomeView.hidden = !self.unifiedHomeVisible;
+        self.unifiedHomeView.frame = usable;
 
         BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
         self.leftPane.showCinemaFullButton = (self.layoutMode == CPSLayoutModeSingle);
@@ -811,7 +858,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Panes -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        // Z-ordering: Panes -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        if (self.unifiedHomeVisible) [self.canvasView bringSubviewToFront:self.unifiedHomeView];
         if (dockIsAutoHidden) [self.canvasView bringSubviewToFront:self.dockEdgeRevealStrip];
         if (showDock) [self.canvasView bringSubviewToFront:self.dockView];
         if (showHUD) [self.canvasView bringSubviewToFront:self.trafficHUDView];
@@ -1346,6 +1394,36 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)dockViewDidLongPressHome:(CPSCustomDockView *)dock {
     [self handlePillTap];
+}
+
+#pragma mark - CPSUnifiedHomeViewDelegate
+
+- (void)unifiedHomeView:(CPSUnifiedHomeView *)home
+  didTapAppWithBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+        isNativeCarPlay:(BOOL)isNativeCarPlay {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didTapUnifiedHomeAppBundleID:displayName:isNativeCarPlay:)]) {
+        [self.delegate splitRootWindow:self
+          didTapUnifiedHomeAppBundleID:bundleID
+                           displayName:displayName
+                       isNativeCarPlay:isNativeCarPlay];
+    }
+}
+
+- (void)unifiedHomeView:(CPSUnifiedHomeView *)home
+didChooseTargetForBundleID:(NSString *)bundleID
+            displayName:(NSString *)displayName
+                 target:(CPSPickerTarget)target
+          launchNative:(BOOL)launchNative {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didChooseUnifiedHomeTargetForBundleID:displayName:target:launchNative:)]) {
+        [self.delegate splitRootWindow:self
+ didChooseUnifiedHomeTargetForBundleID:bundleID
+                           displayName:displayName
+                                target:target
+                          launchNative:launchNative];
+    }
 }
 
 #pragma mark - CPSTrafficHUDViewDelegate

@@ -285,6 +285,35 @@ static CGRect CPSParseRectString(NSString *s) {
         return;
     }
 
+    if ([cmd isEqualToString:@"CP_NATIVE_APPS"] && parts.count >= 2) {
+        NSString *csv = parts[1];
+        NSMutableSet<NSString *> *set = [NSMutableSet set];
+        for (NSString *raw in [csv componentsSeparatedByString:@","]) {
+            NSString *b = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (b.length) [set addObject:b];
+        }
+        if (set.count > 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveNativeCarPlayApps:)]) {
+                    [self.delegate ipcBridgeDidReceiveNativeCarPlayApps:[set copy]];
+                }
+            });
+        }
+        return;
+    }
+
+    if ([cmd isEqualToString:@"CP_NATIVE_LAUNCH_FAIL"] && parts.count >= 2) {
+        NSString *bid = parts[1];
+        if (bid.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveNativeLaunchFailureForBundleID:)]) {
+                    [self.delegate ipcBridgeDidReceiveNativeLaunchFailureForBundleID:bid];
+                }
+            });
+        }
+        return;
+    }
+
     if ([cmd isEqualToString:@"KB_FOCUS"] && parts.count >= 3) {
         NSString *bid = parts[1];
         uint16_t port = (uint16_t)[parts[2] intValue];
@@ -423,6 +452,21 @@ static CGRect CPSParseRectString(NSString *s) {
 - (void)sendHybridStateToCarPlayApp:(BOOL)hybridActive splitRatio:(CGFloat)ratio {
     NSString *pkt = [NSString stringWithFormat:@"SB_HYBRID|%d|%.3f", hybridActive ? 1 : 0, ratio];
     CPSSendUDPPacket(kCPSUDPPortCarPlayApp, pkt);
+}
+
+- (void)sendDockInsetsToCarPlayApp:(UIEdgeInsets)insets {
+    NSString *pkt = [NSString stringWithFormat:@"SB_DOCK_INSET|%.1f|%.1f|%.1f|%.1f",
+                     insets.left, insets.top, insets.right, insets.bottom];
+    CPSSendUDPPacket(kCPSUDPPortCarPlayApp, pkt);
+}
+
+- (void)sendLaunchNativeAppToCarPlayApp:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    CPSSendUDPPacket(kCPSUDPPortCarPlayApp, [@"SB_LAUNCH_NATIVE|" stringByAppendingString:bundleID]);
+}
+
+- (void)requestNativeAppsFromCarPlayApp {
+    CPSSendUDPPacket(kCPSUDPPortCarPlayApp, @"SB_REQ_NATIVE_APPS");
 }
 
 - (void)sendGoHomeToCarPlayApp {

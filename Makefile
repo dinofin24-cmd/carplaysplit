@@ -19,6 +19,7 @@ CarPlaySplitSB_FILES = \
 	src/SpringBoard/CPSCinemaControlBarView.mm \
 	src/SpringBoard/CPSOnCarKeyboardView.mm \
 	src/SpringBoard/CPSAppPickerView.mm \
+	src/SpringBoard/CPSUnifiedHomeView.mm \
 	src/SpringBoard/CPSCustomDockView.mm \
 	src/SpringBoard/CPSTrafficHUDView.mm \
 	src/SpringBoard/CPSSplitRootWindow.mm \
