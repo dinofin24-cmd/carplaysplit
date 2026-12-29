@@ -270,44 +270,48 @@ static float (*CPSGetBacklightFn(void))(void) {
            desired ? 1 : 0, (unsigned long)pidsToKill.count, rehostLeft ? 1 : 0, rehostRight ? 1 : 0);
 
     if (rehostLeft || rehostRight) {
-        __weak typeof(self) weakSelf = self;
         NSArray<NSNumber *> *trackedPids = [pidsToKill copy];
-        __block void (^waitAndRehost)(NSInteger) = nil;
-        waitAndRehost = ^(NSInteger attemptsLeft) {
-            BOOL anyAlive = NO;
-            for (NSNumber *pn in trackedPids) {
-                pid_t pid = (pid_t)pn.intValue;
-                if (pid > 1 && kill(pid, 0) == 0) {
-                    anyAlive = YES;
-                    if (attemptsLeft == 9) {
-                        kill(pid, SIGKILL);
-                    }
-                }
-            }
-            if (anyAlive && attemptsLeft > 0) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (waitAndRehost) waitAndRehost(attemptsLeft - 1);
-                });
-                return;
-            }
-            waitAndRehost = nil;
-            // Brief 0.25s settle so FrontBoard invalidates the old FBScene before cold-launching the fresh YouTube process
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                CPSSplitManager *ss = weakSelf;
-                if (!ss || !ss.rootWindow) return;
-                if (rehostLeft) {
-                    [ss.rootWindow.leftPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
-                }
-                if (rehostRight) {
-                    [ss.rootWindow.rightPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
-                }
-                [ss rebuildHostedSetAndSync];
-            });
-        };
+        __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (waitAndRehost) waitAndRehost(16);
+            [weakSelf pollYouTubeExitPids:trackedPids attemptsLeft:16 rehostLeft:rehostLeft rehostRight:rehostRight];
         });
     }
+}
+
+- (void)pollYouTubeExitPids:(NSArray<NSNumber *> *)trackedPids
+               attemptsLeft:(NSInteger)attemptsLeft
+                 rehostLeft:(BOOL)rehostLeft
+                rehostRight:(BOOL)rehostRight {
+    BOOL anyAlive = NO;
+    for (NSNumber *pn in trackedPids) {
+        pid_t pid = (pid_t)pn.intValue;
+        if (pid > 1 && kill(pid, 0) == 0) {
+            anyAlive = YES;
+            if (attemptsLeft == 9) {
+                kill(pid, SIGKILL);
+            }
+        }
+    }
+    __weak typeof(self) weakSelf = self;
+    if (anyAlive && attemptsLeft > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf pollYouTubeExitPids:trackedPids attemptsLeft:(attemptsLeft - 1) rehostLeft:rehostLeft rehostRight:rehostRight];
+        });
+        return;
+    }
+    // Brief 0.25s settle so FrontBoard invalidates the old FBScene before cold-launching the fresh YouTube process
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CPSSplitManager *ss = weakSelf;
+        if (!ss || !ss.rootWindow) return;
+        NSString *ytBid = @"com.google.ios.youtube";
+        if (rehostLeft) {
+            [ss.rootWindow.leftPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+        }
+        if (rehostRight) {
+            [ss.rootWindow.rightPane loadApplicationWithBundleID:ytBid displayName:@"YouTube"];
+        }
+        [ss rebuildHostedSetAndSync];
+    });
 }
 
 - (void)handleCarPlayConnectionChanged {
