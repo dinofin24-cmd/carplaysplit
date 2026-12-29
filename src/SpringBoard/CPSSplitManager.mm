@@ -892,7 +892,6 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSString *leftBid = [window.leftPane.bundleIdentifier copy];
-    NSString *leftName = [window.leftPane.displayName copy];
     NSString *rightBid = [window.rightPane.bundleIdentifier copy];
     NSString *rightName = [window.rightPane.displayName copy];
 
