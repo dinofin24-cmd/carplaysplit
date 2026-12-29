@@ -2019,10 +2019,10 @@ static __thread BOOL tInScreenTraitHook = NO;
             // Re-run dynamic hook installer after 2.0s in case Flutter/CarPlay frameworks loaded lazily
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 CPSInstallDynamicCarPlayHUDHooksIfNeeded();
-                CPSLog(@"HUD_CLIENT", @"Attached 7-channel HUD collector to %@ (port=%u flutter=%d cp=%d ud=%d)",
+                CPSLog(@"HUD_CLIENT", @"Attached authoritative HUD collector to %@ (port=%u flutter=%d cp=%d ud=%d)",
                        gMyBundleID, gClientListenPort,
                        (gOrigStdDecodeCall != NULL || gOrigFlutterInvoke2 != NULL) ? 1 : 0,
-                       (gOrigCPShowAlert != NULL || gOrigCPSetManeuvers != NULL) ? 1 : 0,
+                       (gOrigCPShowAlert != NULL) ? 1 : 0,
                        (gOrigUDSetObject != NULL) ? 1 : 0);
             });
         }
