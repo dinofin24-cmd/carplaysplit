@@ -38,6 +38,7 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
 @property (nonatomic, assign) BOOL hasSavedOriginalFrame;
 @property (nonatomic, strong) NSMutableSet *activeTransactions;
 @property (nonatomic, assign) NSUInteger loadGeneration;
+@property (nonatomic, assign) CGFloat lastSentYouTubeRightInset;
 @end
 
 @implementation CPSSceneHost
@@ -141,6 +142,7 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
         _zoomScale = 1.0;
         _cinemaZoomMode = CPSCinemaZoomFit100;
         _activeTransactions = [NSMutableSet set];
+        _lastSentYouTubeRightInset = -1.0;
     }
     return self;
 }
@@ -381,8 +383,11 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
                 if ([params respondsToSelector:updBlockSel]) {
                     void (^blk)(id) = ^(id s) {
                         CPSSafeInvokeVoid1(s, @"setDisplayConfiguration:", mainDisp);
+                        BOOL ytIPadCold = ([self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] &&
+                                           [CPSPreferences sharedInstance].youtubeIPad2ColEnabled);
+                        CGRect coldRect = ytIPadCold ? CGRectMake(0, 0, 1066, 600) : CGRectMake(0, 0, 375, 560);
                         [CPSSceneHost applyProtectedSettings:s
-                                                 targetFrame:CGRectMake(0, 0, 375, 560)
+                                                 targetFrame:coldRect
                                                  orientation:UIInterfaceOrientationPortrait];
                     };
                     ((void (*)(id, SEL, id))objc_msgSend)(params, updBlockSel, blk);
@@ -711,17 +716,20 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     CGSize logicalSize = CGSizeZero;
     CGFloat effScaleX = 1.0;
     CGFloat effScaleY = 1.0;
+    CGFloat wrapCenterY = H * 0.5;
+    CGFloat desiredRightScrollInset = 0.0;
     UIInterfaceOrientation applyOrient = orientation;
-    BOOL isYouTubeIPad = (self.youtubeIPad2ColMode && [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
+    BOOL isYouTube = [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
+    BOOL isYouTubeIPad = (self.youtubeIPad2ColMode && isYouTube);
 
     if (self.cinemaFullscreen && W >= H) {
         // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 520000.0 : 820000.0;
+        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 640000.0 : 880000.0;
         CGFloat lh = round(500.0 - t * 240.0); // 500 (50%) -> 380 (100%) -> 260 (150%)
         CGFloat lw = round(lh * aspect);
-        if (isYouTubeIPad && lw < 640.0) {
-            lw = 640.0;
-            lh = MAX(180.0, round(lw / MAX(aspect, 0.25)));
+        if (isYouTubeIPad && lw < 1024.0) {
+            lw = 1024.0;
+            lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
         }
         if (lw * lh > maxArea) {
             CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
@@ -734,9 +742,71 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
         effScaleY = (H / MAX(lh, 1.0)) * zoomMult;
         logicalSize = CGSizeMake(lw, lh);
         applyOrient = UIInterfaceOrientationPortrait;
+    } else if (isYouTubeIPad && self.singleScreenPane && aspect >= 1.65) {
+        // Tailored 1-Screen YouTube iPad mode for wide / ultra-wide car displays (e.g. 775x291 = 2.67:1):
+        //   Mode 1 (Watch 2-Col): 1066x600 true iPad Watch -> Col 1 = Full-height exact 16:9 video, Col 2 = Scrollable Up Next list!
+        //   Mode 2 (Video Fullscreen []): stays 1066x600 (exact 16:9) centered at full height (0ms lag, instant return to 2-Col!)
+        //   Mode 0 (Home / Browse / Search): Full-height iPad grid fitting 100% of W x H with zero clipping!
+        if (self.youtubeWatchMode == 1) {
+            CGFloat lw = 1066.0;
+            CGFloat lh = 600.0;
+            CGFloat s = W / lw;
+            CGFloat cropTop = 0.0;
+
+            if (self.youtubeWatchWinSize.width >= 880.0 && self.youtubeWatchPlayerRect.size.height >= 160.0) {
+                CGFloat py = self.youtubeWatchPlayerRect.origin.y;
+                CGFloat ph = self.youtubeWatchPlayerRect.size.height;
+                cropTop = MAX(0.0, py - 4.0);
+                CGFloat visibleAtWidth = H / MAX(s, 0.01);
+                if (ph + 8.0 > visibleAtWidth) {
+                    s = H / (ph + 8.0);
+                }
+            }
+            CGFloat visibleH = H / MAX(s, 0.01);
+            CGFloat maxCrop = MAX(0.0, lh - visibleH);
+            cropTop = MIN(MAX(cropTop, 0.0), maxCrop);
+
+            logicalSize = CGSizeMake(lw, lh);
+            effScaleX = s;
+            effScaleY = s;
+            wrapCenterY = (lh * 0.5 - cropTop) * effScaleY;
+            desiredRightScrollInset = MAX(0.0, ceil(lh - cropTop - visibleH + 28.0));
+            applyOrient = UIInterfaceOrientationPortrait;
+        } else if (self.youtubeWatchMode == 2) {
+            CGFloat lw = 1066.0;
+            CGFloat lh = 600.0;
+            CGFloat s = MIN(W / lw, H / lh);
+            logicalSize = CGSizeMake(lw, lh);
+            effScaleX = s;
+            effScaleY = s;
+            wrapCenterY = H * 0.5;
+            desiredRightScrollInset = 0.0;
+            applyOrient = UIInterfaceOrientationPortrait;
+        } else {
+            CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 740000.0 : 980000.0;
+            CGFloat safeAspect = MAX(aspect, 0.25);
+            CGFloat lwCap = floor(sqrt(maxArea * safeAspect));
+            CGFloat lwMin = MIN(920.0, lwCap);
+            CGFloat lwMax = MIN(1420.0, lwCap);
+            if (lwMax < lwMin) lwMax = lwMin;
+
+            CGFloat lw = round(lwMax * pow(MAX(lwMin, 1.0) / MAX(lwMax, 1.0), t));
+            lw = MAX(768.0, lw);
+            CGFloat lh = MAX(220.0, round(lw / safeAspect));
+            if (lw * lh > maxArea) {
+                CGFloat shrink = sqrt(maxArea / MAX(lw * lh, 1.0));
+                lw = MAX(768.0, round(lw * shrink));
+                lh = MAX(220.0, round(lw / safeAspect));
+            }
+            logicalSize = CGSizeMake(lw, lh);
+            effScaleX = W / MAX(lw, 1.0);
+            effScaleY = H / MAX(lh, 1.0);
+            wrapCenterY = H * 0.5;
+            desiredRightScrollInset = 0.0;
+            applyOrient = UIInterfaceOrientationPortrait;
+        }
     } else if (isYouTubeIPad) {
-        // Full 100% edge-to-edge YouTube iPad mode across ALL 3 layouts (Hybrid, Dual Split, and 1-Screen Full-Screen).
-        // Keeps iPad logical width (~520..1024pt) while matching EXACT pane aspect (W / H) so there are ZERO black bars!
+        // Hybrid / Dual Split / Portrait YouTube iPad mode: full-height edge-to-edge iPad grid
         CGFloat maxArea = prefs.gpu3xThermalCapEnabled
             ? (self.dualSplitPane ? 480000.0 : 580000.0)
             : (self.dualSplitPane ? 780000.0 : 960000.0);
@@ -755,7 +825,6 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
             lh = MAX(180.0, round(lw / safeAspect));
         }
         logicalSize = CGSizeMake(lw, lh);
-        // Since lh = round(lw / (W/H)), W/lw and H/lh match within <0.4% and eliminate every 1px black edge sliver!
         effScaleX = W / MAX(lw, 1.0);
         effScaleY = H / MAX(lh, 1.0);
         applyOrient = UIInterfaceOrientationPortrait;
@@ -811,12 +880,23 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     UIView *targetWrap = self.scaleWrapperView ?: self.hostedView;
     targetWrap.transform = CGAffineTransformIdentity;
     targetWrap.bounds = self.lastLogicalFrame;
-    targetWrap.center = CGPointMake(W * 0.5, H * 0.5);
+    targetWrap.center = CGPointMake(W * 0.5, wrapCenterY);
     targetWrap.transform = CGAffineTransformMakeScale(effScaleX, effScaleY);
 
     if (self.scaleWrapperView) {
         self.hostedView.transform = CGAffineTransformIdentity;
         self.hostedView.frame = self.lastLogicalFrame;
+    }
+
+    if (isYouTube) {
+        BOOL insetChanged = (self.lastSentYouTubeRightInset < 0.0) ||
+                            (fabs(desiredRightScrollInset - self.lastSentYouTubeRightInset) >= 6.0) ||
+                            (desiredRightScrollInset == 0.0 && self.lastSentYouTubeRightInset > 0.0);
+        if (insetChanged) {
+            self.lastSentYouTubeRightInset = desiredRightScrollInset;
+            [[CPSIPCBridge sharedInstance] sendCommand:[NSString stringWithFormat:@"YT_INSET|%.0f", desiredRightScrollInset]
+                                            toBundleID:@"com.google.ios.youtube"];
+        }
     }
 
     BOOL isInitial = CGRectIsEmpty(prevLogical);
@@ -825,10 +905,12 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     if (isInitial || changed) {
         id curS = CPSSafeInvoke(self.scene, @"settings");
         CGRect actF = CPSSafeInvokeRect(curS, @"frame", CGRectZero);
-        CPSLog(@"SCALE", @"%@ (pref=%.0f%% custom=%d dual=%d ytIPad=%d) pane=%.0fx%.0f -> req=%.0fx%.0f actual=%.0fx%.0f scale=%.2fx%.2f",
+        CPSLog(@"SCALE", @"%@ (pref=%.0f%% custom=%d dual=%d single=%d ytIPad=%d watch=%ld) pane=%.0fx%.0f -> req=%.0fx%.0f actual=%.0fx%.0f scale=%.2fx%.2f cy=%.0f inset=%.0f",
                self.bundleIdentifier, prefScale * 100.0, hasCustom ? 1 : 0,
-               self.dualSplitPane ? 1 : 0, self.youtubeIPad2ColMode ? 1 : 0,
-               W, H, logicalSize.width, logicalSize.height, actF.size.width, actF.size.height, effScaleX, effScaleY);
+               self.dualSplitPane ? 1 : 0, self.singleScreenPane ? 1 : 0,
+               self.youtubeIPad2ColMode ? 1 : 0, (long)self.youtubeWatchMode,
+               W, H, logicalSize.width, logicalSize.height, actF.size.width, actF.size.height,
+               effScaleX, effScaleY, wrapCenterY, desiredRightScrollInset);
     }
 }
 
@@ -853,6 +935,10 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     if (!self.isActive && !self.scenePresenter) return;
     CPSLog(@"SCENE", @"Detaching CPSSceneHost for %@", self.bundleIdentifier);
     self.isActive = NO;
+    if ([self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) {
+        self.lastSentYouTubeRightInset = 0.0;
+        [[CPSIPCBridge sharedInstance] sendCommand:@"YT_INSET|0" toBundleID:@"com.google.ios.youtube"];
+    }
 
     id oldScene = self.scene;
     if (oldScene) {

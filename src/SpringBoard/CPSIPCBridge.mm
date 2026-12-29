@@ -324,6 +324,19 @@ static CGRect CPSParseRectString(NSString *s) {
         return;
     }
 
+    if ([cmd isEqualToString:@"YT_WATCH"] && parts.count >= 8) {
+        NSInteger mode = [parts[1] integerValue];
+        CGSize wsz = CGSizeMake([parts[2] doubleValue], [parts[3] doubleValue]);
+        CGRect pr = CGRectMake([parts[4] doubleValue], [parts[5] doubleValue],
+                               [parts[6] doubleValue], [parts[7] doubleValue]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.delegate respondsToSelector:@selector(ipcBridgeDidReceiveYouTubeWatchState:windowSize:playerRect:)]) {
+                [self.delegate ipcBridgeDidReceiveYouTubeWatchState:mode windowSize:wsz playerRect:pr];
+            }
+        });
+        return;
+    }
+
     if ([cmd isEqualToString:@"KB_FOCUS"] && parts.count >= 3) {
         NSString *bid = parts[1];
         uint16_t port = (uint16_t)[parts[2] intValue];

@@ -119,9 +119,25 @@
     self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
                                           [bundleID isEqualToString:@"com.google.ios.youtube"]);
     self.sceneHost.dualSplitPane = self.dualSplitMode;
+    self.sceneHost.singleScreenPane = self.singleScreenMode;
 
     [self.sceneHost attachToContainerView:self.contentContainer targetFrame:self.contentContainer.bounds];
     [self.view bringSubviewToFront:self.switchButton];
+}
+
+- (void)updateYouTubeWatchMode:(NSInteger)mode windowSize:(CGSize)winSize playerRect:(CGRect)playerRect {
+    if (!self.sceneHost || ![self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) return;
+    self.sceneHost.youtubeWatchMode = mode;
+    self.sceneHost.youtubeWatchWinSize = winSize;
+    self.sceneHost.youtubeWatchPlayerRect = playerRect;
+    if (self.sceneHost.isActive && !CGRectIsEmpty(self.contentContainer.bounds)) {
+        self.sceneHost.singleScreenPane = self.singleScreenMode;
+        self.sceneHost.dualSplitPane = self.dualSplitMode;
+        [self.sceneHost updateLayoutForTargetFrame:self.contentContainer.bounds
+                                       orientation:self.orientation
+                                         zoomScale:self.zoomScale
+                                       scalingMode:self.scalingMode];
+    }
 }
 
 - (void)updateFrame:(CGRect)frame {
@@ -165,6 +181,7 @@
         self.sceneHost.youtubeIPad2ColMode = ([CPSPreferences sharedInstance].youtubeIPad2ColEnabled &&
                                               [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
         self.sceneHost.dualSplitPane = self.dualSplitMode;
+        self.sceneHost.singleScreenPane = self.singleScreenMode;
         self.sceneHost.deferSceneMutation = self.liveDragPreview;
         [self.sceneHost updateLayoutForTargetFrame:self.contentContainer.bounds
                                        orientation:self.orientation

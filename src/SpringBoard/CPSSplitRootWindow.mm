@@ -125,6 +125,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) NSTimer *chromeAutoHideTimer;
 @property (nonatomic, assign) NSTimeInterval lastTouchNotifyTS;
 @property (nonatomic, assign) BOOL dockAutoHidden;
+@property (nonatomic, assign) BOOL wasYouTubeAutoHidingDock;
 @property (nonatomic, strong) NSTimer *dockAutoHideTimer;
 @property (nonatomic, strong) UIView *dockEdgeRevealStrip;
 @property (nonatomic, strong) UIView *dockEdgeHandlePill;
@@ -590,13 +591,28 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self relayoutAnimated:NO];
 }
 
+- (BOOL)isYouTubeSingleIPadAutoHideDockActive {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    return (prefs.dockEnabled &&
+            prefs.youtubeIPad2ColEnabled &&
+            !self.unifiedHomeVisible &&
+            !self.cinemaFullscreenActive &&
+            self.layoutMode == CPSLayoutModeSingle &&
+            [self.leftPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
+}
+
+- (BOOL)isEffectiveDockAutoHideEnabled {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    return prefs.dockEnabled && (prefs.dockAutoHideEnabled || [self isYouTubeSingleIPadAutoHideDockActive]);
+}
+
 - (void)reloadDockAndHUDFromPreferences {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     self.dockView.dockPosition = prefs.dockPosition;
     [self.dockView reloadPinnedAppsFromPreferences];
     [self.dockView refreshClockAndThermal];
     self.trafficHUDView.configuredSource = prefs.hudSource;
-    if (!prefs.dockEnabled || !prefs.dockAutoHideEnabled) {
+    if (![self isEffectiveDockAutoHideEnabled]) {
         [self.dockAutoHideTimer invalidate];
         self.dockAutoHideTimer = nil;
         self.dockAutoHidden = NO;
@@ -663,7 +679,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             break;
     }
 
-    if (prefs.dockAutoHideEnabled && self.dockAutoHidden) {
+    if ([self isEffectiveDockAutoHideEnabled] && self.dockAutoHidden) {
         if (dockFrameOut) *dockFrameOut = offDF;
         return full;
     }
@@ -677,6 +693,22 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self syncDebugLandscapeCanvasLayout];
         }
         CPSPreferences *prefs = [CPSPreferences sharedInstance];
+
+        // Automatically tuck Dock away in YouTube 1-Screen iPad mode (full 775x291 2-Col video + Up Next!)
+        // and restore Dock cleanly upon leaving if global Dock Auto-Hide is OFF.
+        BOOL ytAutoHideNow = [self isYouTubeSingleIPadAutoHideDockActive];
+        if (ytAutoHideNow && !self.wasYouTubeAutoHidingDock) {
+            self.wasYouTubeAutoHidingDock = YES;
+            self.dockAutoHidden = YES;
+            [self.dockAutoHideTimer invalidate];
+            self.dockAutoHideTimer = nil;
+        } else if (!ytAutoHideNow && self.wasYouTubeAutoHidingDock) {
+            self.wasYouTubeAutoHidingDock = NO;
+            if (!prefs.dockAutoHideEnabled) {
+                self.dockAutoHidden = NO;
+            }
+        }
+
         CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
         CGRect dockF = CGRectZero;
         CGRect usable = [self usableRectForFullBounds:full dockFrameOut:&dockF];
@@ -696,7 +728,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.rightPane.chromeHidden = !self.chromeControlsVisible;
 
         BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
-        BOOL dockIsAutoHidden = (showDock && prefs.dockAutoHideEnabled && self.dockAutoHidden);
+        BOOL dockIsAutoHidden = (showDock && [self isEffectiveDockAutoHideEnabled] && self.dockAutoHidden);
         self.dockView.hidden = !showDock;
         if (showDock) {
             self.dockView.dockPosition = prefs.dockPosition;
@@ -780,6 +812,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.rightPane.showCinemaFullButton = NO;
         self.leftPane.dualSplitMode = (isDual || simHybrid);
         self.rightPane.dualSplitMode = (isDual || simHybrid);
+        self.leftPane.singleScreenMode = (self.layoutMode == CPSLayoutModeSingle);
+        self.rightPane.singleScreenMode = NO;
         self.leftPane.hybridMode = isHybrid;
         self.rightPane.hybridMode = isHybrid;
         self.leftPane.hybridNativeRole = (simHybrid && !self.hybridNativeOnRight);
@@ -1115,27 +1149,25 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)scheduleDockAutoHideAfter:(NSTimeInterval)delay {
     [self.dockAutoHideTimer invalidate];
     self.dockAutoHideTimer = nil;
-    CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    if (!prefs.dockEnabled || !prefs.dockAutoHideEnabled || self.cinemaFullscreenActive) return;
+    if (![self isEffectiveDockAutoHideEnabled] || self.cinemaFullscreenActive) return;
     if (self.layoutMenuVisible || self.pickerVisible) return;
     __weak typeof(self) weakSelf = self;
     self.dockAutoHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *t) {
         if (!weakSelf) return;
-        CPSPreferences *p = [CPSPreferences sharedInstance];
-        if (!p.dockEnabled || !p.dockAutoHideEnabled || weakSelf.cinemaFullscreenActive) return;
+        if (![weakSelf isEffectiveDockAutoHideEnabled] || weakSelf.cinemaFullscreenActive) return;
         if (weakSelf.layoutMenuVisible || weakSelf.pickerVisible) return;
         [weakSelf setDockAutoHidden:YES animated:YES];
     }];
 }
 
 - (void)setDockAutoHidden:(BOOL)hidden animated:(BOOL)animated {
-    CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    if (hidden && (!prefs.dockEnabled || !prefs.dockAutoHideEnabled)) {
+    BOOL effAutoHide = [self isEffectiveDockAutoHideEnabled];
+    if (hidden && !effAutoHide) {
         hidden = NO;
     }
     if (self.dockAutoHidden == hidden) {
-        if (!hidden && prefs.dockAutoHideEnabled) {
-            [self scheduleDockAutoHideAfter:4.5];
+        if (!hidden && effAutoHide) {
+            [self scheduleDockAutoHideAfter:4.0];
         }
         return;
     }
@@ -1143,8 +1175,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (hidden) {
         [self.dockAutoHideTimer invalidate];
         self.dockAutoHideTimer = nil;
-    } else if (prefs.dockAutoHideEnabled) {
-        [self scheduleDockAutoHideAfter:4.5];
+    } else if (effAutoHide) {
+        [self scheduleDockAutoHideAfter:4.0];
     }
     [self relayoutAnimated:animated];
 }
@@ -1175,7 +1207,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleDockDismissPan:(UIPanGestureRecognizer *)pan {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    if (!prefs.dockAutoHideEnabled || self.dockAutoHidden) return;
+    if (![self isEffectiveDockAutoHideEnabled] || self.dockAutoHidden) return;
     if (pan.state != UIGestureRecognizerStateChanged && pan.state != UIGestureRecognizerStateEnded) return;
     CGPoint tr = [pan translationInView:self.canvasView];
     BOOL outward = NO;
@@ -1201,7 +1233,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     }
     [self relayoutAnimated:NO];
     [self revealChromeControlsAnimated:NO];
-    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+    if ([self isEffectiveDockAutoHideEnabled]) {
         [self scheduleDockAutoHideAfter:4.5];
     }
 }
@@ -1342,8 +1374,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
     }];
     [self scheduleChromeAutoHideAfter:4.0];
-    if (!self.dockAutoHidden && [CPSPreferences sharedInstance].dockAutoHideEnabled) {
-        [self scheduleDockAutoHideAfter:4.5];
+    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
+        [self scheduleDockAutoHideAfter:4.0];
     }
 }
 
@@ -1415,7 +1447,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         if (!self.pickerVisible) self.appPickerView.hidden = YES;
     }];
     [self revealChromeControlsAnimated:YES];
-    if (!self.dockAutoHidden && [CPSPreferences sharedInstance].dockAutoHideEnabled) {
+    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
         [self scheduleDockAutoHideAfter:3.5];
     }
 }
@@ -1576,7 +1608,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didTapDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didTapDockAppBundleID:bundleID displayName:displayName];
     }
-    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
         [self scheduleDockAutoHideAfter:3.0];
     }
 }
@@ -1587,7 +1619,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didLongPressDockAppBundleID:displayName:)]) {
         [self.delegate splitRootWindow:self didLongPressDockAppBundleID:bundleID displayName:displayName];
     }
-    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
         [self scheduleDockAutoHideAfter:3.0];
     }
 }
@@ -1599,7 +1631,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if ([self.delegate respondsToSelector:@selector(splitRootWindowDidTapDockHome:)]) {
         [self.delegate splitRootWindowDidTapDockHome:self];
     }
-    if ([CPSPreferences sharedInstance].dockAutoHideEnabled) {
+    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
         [self scheduleDockAutoHideAfter:3.5];
     }
 }

@@ -22,6 +22,9 @@
 @property (nonatomic, assign) CPSLayoutMode savedModeBeforeHome;
 @property (nonatomic, assign) BOOL debugSimulatorActive; // Runtime-only: ONLY toggled ON by the explicit Simulator button
 @property (nonatomic, assign) BOOL lastYTiPadDarwinState;
+@property (nonatomic, assign) NSInteger lastYTWatchMode;
+@property (nonatomic, assign) CGSize lastYTWatchWinSize;
+@property (nonatomic, assign) CGRect lastYTWatchPlayerRect;
 @property (nonatomic, assign) BOOL gpuWasUnblankedByUs;
 @end
 
@@ -466,6 +469,16 @@ static float (*CPSGetBacklightFn(void))(void) {
     if (self.rootWindow) {
         BOOL splitVis = (self.rootWindow.layoutMode != CPSLayoutModeOff);
         [self.rootWindow.dockView updateActiveHostedBundleIDs:activeCopy splitVisible:splitVis];
+        if ([self.rootWindow.leftPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) {
+            [self.rootWindow.leftPane updateYouTubeWatchMode:self.lastYTWatchMode
+                                                  windowSize:self.lastYTWatchWinSize
+                                                  playerRect:self.lastYTWatchPlayerRect];
+        }
+        if ([self.rootWindow.rightPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) {
+            [self.rootWindow.rightPane updateYouTubeWatchMode:self.lastYTWatchMode
+                                                   windowSize:self.lastYTWatchWinSize
+                                                   playerRect:self.lastYTWatchPlayerRect];
+        }
     }
 
     BOOL hybrid = (self.rootWindow && self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative);
@@ -751,6 +764,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             window.layoutMode = CPSLayoutModeSingle;
             [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:bundleID displayName:displayName];
+            [window relayoutAnimated:YES];
             self.lastFocusedSide = CPSPaneSideLeft;
             break;
 
@@ -1021,6 +1035,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             window.layoutMode = CPSLayoutModeSingle;
             [window relayoutAnimated:NO];
             [window.leftPane loadApplicationWithBundleID:rightBid displayName:rightName];
+            [window relayoutAnimated:YES];
             self.lastFocusedSide = CPSPaneSideLeft;
             [self rebuildHostedSetAndSync];
             CPSLog(@"LAYOUT", @"Top menu -> 1-Screen (expanded %@ from right to full)", rightBid);
@@ -1292,6 +1307,22 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
     if (self.rootWindow && self.rootWindow.cinemaFullscreenActive &&
         [self.rootWindow.leftPane.bundleIdentifier isEqualToString:bundleID]) {
         [self.rootWindow.cinemaBar updatePlayingState:isPlaying title:title zoomMode:self.rootWindow.cinemaZoomMode];
+    }
+}
+
+- (void)ipcBridgeDidReceiveYouTubeWatchState:(NSInteger)mode windowSize:(CGSize)winSize playerRect:(CGRect)playerRect {
+    self.lastYTWatchMode = mode;
+    self.lastYTWatchWinSize = winSize;
+    self.lastYTWatchPlayerRect = playerRect;
+    if (!self.rootWindow) return;
+
+    if ([self.rootWindow.leftPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) {
+        [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [self.rootWindow.leftPane updateYouTubeWatchMode:mode windowSize:winSize playerRect:playerRect];
+        } completion:nil];
+    }
+    if ([self.rootWindow.rightPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]) {
+        [self.rootWindow.rightPane updateYouTubeWatchMode:mode windowSize:winSize playerRect:playerRect];
     }
 }
 

@@ -18,6 +18,7 @@
 - (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text;
 - (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID;
 - (void)ipcBridgeDidReceiveMediaStateForBundleID:(NSString *)bundleID isPlaying:(BOOL)isPlaying title:(NSString *)title;
+- (void)ipcBridgeDidReceiveYouTubeWatchState:(NSInteger)mode windowSize:(CGSize)winSize playerRect:(CGRect)playerRect;
 - (void)ipcBridgeDidReceiveHUDDataFromBundleID:(NSString *)bundleID
                                       speedKmh:(NSInteger)speedKmh
                                     speedLimit:(NSInteger)speedLimit

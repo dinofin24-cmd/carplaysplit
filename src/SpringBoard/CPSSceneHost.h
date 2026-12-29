@@ -37,6 +37,10 @@
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) BOOL youtubeIPad2ColMode;
 @property (nonatomic, assign) BOOL dualSplitPane;
+@property (nonatomic, assign) BOOL singleScreenPane;
+@property (nonatomic, assign) NSInteger youtubeWatchMode;       // 0=Home/Browse, 1=Watch 2-Col Top-Fit, 2=Video Fullscreen
+@property (nonatomic, assign) CGSize youtubeWatchWinSize;
+@property (nonatomic, assign) CGRect youtubeWatchPlayerRect;
 @property (nonatomic, assign) BOOL deferSceneMutation;
 
 // Shared thread-safe helpers for SpringBoard FBScene hooks

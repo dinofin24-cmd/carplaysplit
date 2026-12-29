@@ -1794,6 +1794,253 @@ static void CPSApplyYouTubeTraitOverridesToObject(id target, CGFloat widthHint) 
     tInYTTraitOverride = NO;
 }
 
+static NSTimer *gYTWatchPollTimer = nil;
+static NSInteger gYTLastWatchMode = -1;
+static CGRect gYTLastReportedPlayerRect = {0};
+static CGSize gYTLastReportedWinSize = {0};
+static CGRect gYTSceneBounds = {0};
+static CGFloat gYTRightScrollExtraInset = 0.0;
+static NSHashTable<UIScrollView *> *gYTInsetTrackedScrollViews = nil;
+static const void *kCPSYTBaseBottomInsetKey = &kCPSYTBaseBottomInsetKey;
+
+static void CPSRestoreAllYouTubeScrollInsets(void) {
+    if (!gYTInsetTrackedScrollViews) return;
+    for (UIScrollView *sv in [gYTInsetTrackedScrollViews allObjects]) {
+        NSNumber *baseNum = objc_getAssociatedObject(sv, kCPSYTBaseBottomInsetKey);
+        if (!baseNum) continue;
+        UIEdgeInsets ci = sv.contentInset;
+        CGFloat baseB = baseNum.doubleValue;
+        if (fabs(ci.bottom - baseB) > 0.5) {
+            ci.bottom = baseB;
+            sv.contentInset = ci;
+            UIEdgeInsets si = sv.verticalScrollIndicatorInsets;
+            si.bottom = baseB;
+            sv.verticalScrollIndicatorInsets = si;
+        }
+        objc_setAssociatedObject(sv, kCPSYTBaseBottomInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [gYTInsetTrackedScrollViews removeAllObjects];
+}
+
+static void CPSApplyExtraBottomInsetToScrollView(UIScrollView *sv, CGFloat extra) {
+    if (!sv) return;
+    if (!gYTInsetTrackedScrollViews) {
+        gYTInsetTrackedScrollViews = [NSHashTable weakObjectsHashTable];
+    }
+    NSNumber *baseNum = objc_getAssociatedObject(sv, kCPSYTBaseBottomInsetKey);
+    CGFloat baseB = baseNum ? baseNum.doubleValue : sv.contentInset.bottom;
+    if (!baseNum) {
+        objc_setAssociatedObject(sv, kCPSYTBaseBottomInsetKey, @(baseB), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [gYTInsetTrackedScrollViews addObject:sv];
+    CGFloat targetB = baseB + MAX(0.0, extra);
+    UIEdgeInsets ci = sv.contentInset;
+    if (fabs(ci.bottom - targetB) > 1.0) {
+        ci.bottom = targetB;
+        sv.contentInset = ci;
+        UIEdgeInsets si = sv.verticalScrollIndicatorInsets;
+        si.bottom = targetB;
+        sv.verticalScrollIndicatorInsets = si;
+    }
+}
+
+static BOOL CPSViewHasWatchAncestor(UIView *v) {
+    UIView *cur = v;
+    int depth = 0;
+    while (cur && depth < 14) {
+        NSString *cn = NSStringFromClass([cur class]) ?: @"";
+        if (([cn containsString:@"Watch"] || [cn containsString:@"NGWatch"]) &&
+            ![cn containsString:@"WatchCard"] &&
+            ![cn containsString:@"Inline"]) {
+            return YES;
+        }
+        cur = cur.superview;
+        depth++;
+    }
+    return NO;
+}
+
+static void CPSFindYouTubeWatchViews(UIView *view,
+                                     UIWindow *win,
+                                     NSInteger depth,
+                                     CGRect *bestPlayerOut,
+                                     BOOL *bestIsWatchAncestorOut,
+                                     CGFloat *bestAreaOut,
+                                     NSMutableArray<UIScrollView *> *scrollsOut) {
+    if (!view || view.hidden || view.alpha < 0.05 || depth > 16) return;
+    if (view.bounds.size.width < 20.0 || view.bounds.size.height < 20.0) return;
+
+    if ([view isKindOfClass:[UIScrollView class]]) {
+        UIScrollView *sv = (UIScrollView *)view;
+        if (sv.scrollEnabled && sv.bounds.size.width >= 150.0 && sv.bounds.size.height >= 160.0) {
+            [scrollsOut addObject:sv];
+        }
+    }
+
+    NSString *clsName = NSStringFromClass([view class]) ?: @"";
+    BOOL isVideoLayer = ([view.layer isKindOfClass:[AVSampleBufferDisplayLayer class]] ||
+                         [view.layer isKindOfClass:[AVPlayerLayer class]]);
+    BOOL isYTPlayerCls = ([clsName containsString:@"HAMSampleBuffer"] ||
+                          [clsName containsString:@"HAMPlayerView"] ||
+                          [clsName isEqualToString:@"YTPlayerView"] ||
+                          [clsName isEqualToString:@"MLHAMQueuePlayerView"] ||
+                          [clsName containsString:@"YTMainAppVideoPlayerOverlayView"]);
+    if (isVideoLayer || isYTPlayerCls) {
+        CGRect r = [view convertRect:view.bounds toView:win];
+        CGRect wb = win.bounds;
+        if (CGRectIntersectsRect(r, wb) && r.size.width >= 200.0 && r.size.height >= 110.0) {
+            CGFloat area = r.size.width * r.size.height;
+            BOOL inWatch = CPSViewHasWatchAncestor(view);
+            // Exclude bottom-docked mini-player
+            BOOL isMiniPlayer = (r.origin.y > wb.size.height * 0.50 || r.size.width < wb.size.width * 0.42);
+            if (!isMiniPlayer) {
+                BOOL prefer = (inWatch && !(*bestIsWatchAncestorOut)) ||
+                              ((inWatch == *bestIsWatchAncestorOut) && area > *bestAreaOut);
+                if (prefer) {
+                    *bestAreaOut = area;
+                    *bestPlayerOut = r;
+                    *bestIsWatchAncestorOut = inWatch;
+                }
+            }
+        }
+    }
+
+    for (UIView *sub in view.subviews) {
+        CPSFindYouTubeWatchViews(sub, win, depth + 1, bestPlayerOut, bestIsWatchAncestorOut, bestAreaOut, scrollsOut);
+    }
+}
+
+static void CPSInspectYouTubeWatchLayoutNow(void) {
+    if (!gIsYouTube || !gYTiPadActive || !gIsHostedInCarPlay) {
+        CPSRestoreAllYouTubeScrollInsets();
+        if (gYTLastWatchMode != 0) {
+            gYTLastWatchMode = 0;
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"YT_WATCH|0|0|0|0|0|0|0");
+        }
+        return;
+    }
+
+    UIWindow *targetWin = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)sc;
+        if (ws.screen && CPSSafeInvokeBool(ws.screen, @"_isCarScreen", NO)) continue;
+        for (UIWindow *w in ws.windows) {
+            if (!w.hidden && w.bounds.size.width >= 300.0 && w.bounds.size.height >= 200.0) {
+                if (!targetWin || w.isKeyWindow) targetWin = w;
+            }
+        }
+    }
+    if (!targetWin) return;
+
+    CGRect wb = targetWin.bounds;
+    CGFloat winW = wb.size.width;
+    CGFloat winH = wb.size.height;
+    if (winW >= 700.0 && winH >= 440.0) {
+        gYTSceneBounds = CGRectMake(0, 0, winW, winH);
+    }
+
+    CGRect bestPlayer = CGRectZero;
+    BOOL hasWatchAncestor = NO;
+    CGFloat bestArea = 0.0;
+    NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
+    CPSFindYouTubeWatchViews(targetWin.rootViewController.view ?: targetWin,
+                             targetWin, 0, &bestPlayer, &hasWatchAncestor, &bestArea, scrolls);
+
+    // Find right-column Up Next scrollable list sitting beside the video player
+    UIScrollView *rightUpNextScroll = nil;
+    if (!CGRectIsEmpty(bestPlayer)) {
+        CGFloat playerRight = CGRectGetMaxX(bestPlayer);
+        CGFloat bestScrollArea = 0.0;
+        for (UIScrollView *sv in scrolls) {
+            CGRect sr = [sv convertRect:sv.bounds toView:targetWin];
+            if (sr.origin.x >= playerRight - 32.0 && sr.size.width >= 150.0 && sr.size.height >= 180.0) {
+                CGFloat sa = sr.size.width * sr.size.height;
+                if (sa > bestScrollArea) {
+                    bestScrollArea = sa;
+                    rightUpNextScroll = sv;
+                }
+            }
+        }
+    }
+
+    NSInteger mode = 0; // 0 = Home / Browse / Search, 1 = Watch 2-Column, 2 = Video Fullscreen
+    if (!CGRectIsEmpty(bestPlayer)) {
+        BOOL coversFullscreen = (bestPlayer.size.width >= winW * 0.88 && bestPlayer.size.height >= winH * 0.78);
+        BOOL isTwoColPlayer = (bestPlayer.size.width >= winW * 0.45 &&
+                               bestPlayer.size.width <= winW * 0.84 &&
+                               bestPlayer.size.height >= 180.0 &&
+                               bestPlayer.origin.y <= winH * 0.30);
+        if (coversFullscreen) {
+            // Only enter Video Fullscreen (mode 2) once Watch is already at full iPad height (winH >= 550) or already in Watch/FS;
+            // if user tapped a video while on a shorter Browse canvas, promote to mode 1 first so SpringBoard enlarges to 1066x600!
+            if (winH >= 550.0 || gYTLastWatchMode == 1 || gYTLastWatchMode == 2) {
+                mode = 2;
+            } else if (hasWatchAncestor) {
+                mode = 1;
+            }
+        } else if (isTwoColPlayer && (hasWatchAncestor || rightUpNextScroll != nil || bestPlayer.origin.x <= winW * 0.14)) {
+            mode = 1;
+        } else if (hasWatchAncestor && bestPlayer.size.width >= winW * 0.45 && bestPlayer.origin.y <= winH * 0.30) {
+            mode = 1;
+        }
+    }
+
+    // Apply or restore bottom inset on right-column Up Next scroll view so ALL recommendations scroll cleanly into view
+    if (mode == 1 && gYTRightScrollExtraInset > 8.0 && rightUpNextScroll) {
+        CPSApplyExtraBottomInsetToScrollView(rightUpNextScroll, gYTRightScrollExtraInset);
+    } else if (mode != 1 || gYTRightScrollExtraInset <= 8.0) {
+        CPSRestoreAllYouTubeScrollInsets();
+    }
+
+    BOOL changed = (mode != gYTLastWatchMode) ||
+                   (fabs(winW - gYTLastReportedWinSize.width) > 4.0) ||
+                   (fabs(winH - gYTLastReportedWinSize.height) > 4.0) ||
+                   (mode == 1 &&
+                    (fabs(bestPlayer.origin.x - gYTLastReportedPlayerRect.origin.x) > 4.0 ||
+                     fabs(bestPlayer.origin.y - gYTLastReportedPlayerRect.origin.y) > 4.0 ||
+                     fabs(bestPlayer.size.width - gYTLastReportedPlayerRect.size.width) > 4.0 ||
+                     fabs(bestPlayer.size.height - gYTLastReportedPlayerRect.size.height) > 4.0));
+
+    if (changed) {
+        BOOL modeChanged = (mode != gYTLastWatchMode);
+        gYTLastWatchMode = mode;
+        gYTLastReportedWinSize = CGSizeMake(winW, winH);
+        gYTLastReportedPlayerRect = bestPlayer;
+        NSString *pkt = [NSString stringWithFormat:@"YT_WATCH|%ld|%.1f|%.1f|%.1f|%.1f|%.1f|%.1f",
+                         (long)mode, winW, winH,
+                         bestPlayer.origin.x, bestPlayer.origin.y,
+                         bestPlayer.size.width, bestPlayer.size.height];
+        CPSSendUDPPacket(kCPSUDPPortSpringBoard, pkt);
+        if (modeChanged) {
+            CPSLog(@"YT_WATCH", @"mode=%ld win=%.0fx%.0f player=%.0f,%.0f,%.0fx%.0f watchAnc=%d rightScroll=%d inset=%.0f",
+                   (long)mode, winW, winH,
+                   bestPlayer.origin.x, bestPlayer.origin.y, bestPlayer.size.width, bestPlayer.size.height,
+                   hasWatchAncestor ? 1 : 0, rightUpNextScroll ? 1 : 0, gYTRightScrollExtraInset);
+        }
+    }
+}
+
+static void CPSSyncYouTubeWatchMonitorTimer(void) {
+    if (!gIsYouTube) return;
+    BOOL need = (gTweakEnabled && gYTiPadActive && gIsHostedInCarPlay);
+    if (need && !gYTWatchPollTimer) {
+        gYTWatchPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *t) {
+            CPSInspectYouTubeWatchLayoutNow();
+        }];
+        CPSInspectYouTubeWatchLayoutNow();
+    } else if (!need && gYTWatchPollTimer) {
+        [gYTWatchPollTimer invalidate];
+        gYTWatchPollTimer = nil;
+        gYTRightScrollExtraInset = 0.0;
+        CPSRestoreAllYouTubeScrollInsets();
+        if (gYTLastWatchMode != 0) {
+            gYTLastWatchMode = 0;
+            CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"YT_WATCH|0|0|0|0|0|0|0");
+        }
+    }
+}
+
 static void CPSApplyYouTubeTraitsToAllWindows(void) {
     if (!gIsYouTube) return;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -1801,6 +2048,9 @@ static void CPSApplyYouTubeTraitsToAllWindows(void) {
         UIWindowScene *ws = (UIWindowScene *)sc;
         CGRect sceneBounds = ws.coordinateSpace.bounds;
         CGFloat sceneW = sceneBounds.size.width;
+        if (gIsHostedInCarPlay && gYTiPadActive && sceneBounds.size.width >= 700.0 && sceneBounds.size.height >= 440.0) {
+            gYTSceneBounds = CGRectMake(0, 0, sceneBounds.size.width, sceneBounds.size.height);
+        }
         for (UIWindow *w in ws.windows) {
             if (w.bounds.size.width > sceneW) sceneW = w.bounds.size.width;
             CPSApplyYouTubeTraitOverridesToObject(w, sceneW);
@@ -1816,6 +2066,7 @@ static void CPSApplyYouTubeTraitsToAllWindows(void) {
         }
         CPSApplyYouTubeTraitOverridesToObject(ws, sceneW);
     }
+    CPSSyncYouTubeWatchMonitorTimer();
 }
 
 #pragma mark - Client UDP Listener & Sync
@@ -1900,6 +2151,10 @@ static void CPSStartClientUDPBridge(void) {
                 } else if ([msg isEqualToString:@"CARPLAY_HOSTED|0"]) {
                     gIsHostedInCarPlay = NO;
                     CPSApplyDisplayLinkAndFreezeState();
+                    if (gIsYouTube) {
+                        gYTRightScrollExtraInset = 0.0;
+                        CPSSyncYouTubeWatchMonitorTimer();
+                    }
                 } else if ([msg isEqualToString:@"MAP_FREEZE|1"]) {
                     gDeepFrozen = YES;
                     CPSApplyDisplayLinkAndFreezeState();
@@ -1918,7 +2173,13 @@ static void CPSStartClientUDPBridge(void) {
                     CPSApplyYouTubeTraitsToAllWindows();
                 } else if ([msg isEqualToString:@"YT_IPAD|0"]) {
                     gYTiPadActive = NO;
+                    gYTRightScrollExtraInset = 0.0;
                     CPSApplyYouTubeTraitsToAllWindows();
+                } else if ([msg hasPrefix:@"YT_INSET|"]) {
+                    gYTRightScrollExtraInset = MAX(0.0, [[msg substringFromIndex:9] doubleValue]);
+                    if (gIsYouTube) {
+                        CPSInspectYouTubeWatchLayoutNow();
+                    }
                 } else if ([msg isEqualToString:@"CAM_ARM_RESUME"]) {
                     gWasPlayingBeforeCam = CPSIsMediaPlayingNow();
                     gArmedCameraResume = YES;
@@ -1962,6 +2223,20 @@ static void CPSQueryPrefsFromSpringBoard(void) {
 - (UIUserInterfaceIdiom)userInterfaceIdiom {
     if (gIsYouTube && gYTiPadActive) {
         return UIUserInterfaceIdiomPad;
+    }
+    return %orig;
+}
+
+- (NSString *)model {
+    if (gIsYouTube && gYTiPadActive) {
+        return @"iPad";
+    }
+    return %orig;
+}
+
+- (NSString *)localizedModel {
+    if (gIsYouTube && gYTiPadActive) {
+        return @"iPad";
     }
     return %orig;
 }
@@ -2058,10 +2333,27 @@ static void CPSQueryPrefsFromSpringBoard(void) {
 
 %end
 
-// 2. Wireless CarPlay Video Fix + YouTube iPad UIScreen traitCollection fallback
+// 2. Wireless CarPlay Video Fix + YouTube iPad UIScreen bounds & traitCollection fallback
 static __thread BOOL tInScreenTraitHook = NO;
+static __thread BOOL tInScreenBoundsHook = NO;
 
 %hook UIScreen
+
+- (CGRect)bounds {
+    CGRect orig = %orig;
+    if (!gIsYouTube || !gYTiPadActive || !gIsHostedInCarPlay || tInScreenBoundsHook) {
+        return orig;
+    }
+    if (gYTSceneBounds.size.width >= 700.0 && gYTSceneBounds.size.height >= 440.0) {
+        tInScreenBoundsHook = YES;
+        BOOL isMain = (self == [UIScreen mainScreen]);
+        tInScreenBoundsHook = NO;
+        if (isMain) {
+            return gYTSceneBounds;
+        }
+    }
+    return orig;
+}
 
 - (BOOL)isCaptured {
     if (gTweakEnabled && gWirelessFixEnabled && gIsHostedInCarPlay) {
