@@ -105,6 +105,8 @@ static BOOL CPSSendAllBytes(int fd, const uint8_t *buf, size_t len) {
     return YES;
 }
 
+static BOOL CPSIsHUDCollectorActiveNow(void);
+
 static void CPSUploadVietMapIconsIfNeeded(NSArray<CPSVietMapAlertItem *> *items) {
     if (!items.count || !CPSIsHUDCollectorActiveNow()) {
         for (CPSVietMapAlertItem *it in items) it.pngData = nil;
