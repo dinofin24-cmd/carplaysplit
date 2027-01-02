@@ -338,23 +338,10 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
     NSMutableDictionary<NSString *, CPSHomeAppEntry *> *byBundle = [NSMutableDictionary dictionary];
 
     for (id p in proxies) {
-        NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
-        if (!bid.length || [excludedSet containsObject:bid] || [hiddenSet containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
-        if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
-        NSArray *tags = CPSSafeInvoke(p, @"appTags");
-        if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
+        NSString *bid = CPSAllowedHomeScreenBundleIDFromProxy(p, excludedSet);
+        if (!bid.length || [hiddenSet containsObject:bid]) continue;
 
         BOOL isNative = [nativeSet containsObject:bid];
-        BOOL isAppleStock = [bid hasPrefix:@"com.apple."];
-        BOOL allowApple = (isNative ||
-                           [bid isEqualToString:@"com.apple.Maps"] ||
-                           [bid isEqualToString:@"com.apple.mobilesafari"] ||
-                           [bid isEqualToString:@"com.apple.Music"] ||
-                           [bid isEqualToString:@"com.apple.MobileSMS"] ||
-                           [bid isEqualToString:@"com.apple.mobilephone"] ||
-                           [bid isEqualToString:@"com.apple.mobilecal"]);
-        if (isAppleStock && !allowApple) continue;
-
         NSString *name = CPSSafeInvoke(p, @"localizedName");
         if (!name.length) name = CPSFallbackDisplayNameForBundleID(bid);
 
@@ -371,23 +358,6 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
         entry.isNativeCarPlay = isNative;
         entry.priorityRank = CPSHomePriorityRankForBundleID(bid, isNative);
         byBundle[bid] = entry;
-    }
-
-    // Include any native CarPlay-only stock apps reported by CarPlayApp (e.g. com.apple.CarPlaySettings) not in LS proxies
-    for (NSString *nbid in nativeBundleIDs) {
-        if (!nbid.length || byBundle[nbid] || [excludedSet containsObject:nbid] || [hiddenSet containsObject:nbid]) continue;
-        UIImage *icon = nil;
-        if (hasIconSel) {
-            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, nbid, 2, scale);
-        }
-        if (!icon) icon = CPSFallbackSymbolIconForBundleID(nbid);
-        CPSHomeAppEntry *entry = [[CPSHomeAppEntry alloc] init];
-        entry.bundleID = nbid;
-        entry.displayName = CPSFallbackDisplayNameForBundleID(nbid);
-        entry.iconImage = icon;
-        entry.isNativeCarPlay = YES;
-        entry.priorityRank = CPSHomePriorityRankForBundleID(nbid, YES);
-        byBundle[nbid] = entry;
     }
 
     NSMutableArray<CPSHomeAppEntry *> *sorted = [[byBundle allValues] mutableCopy];

@@ -11,7 +11,7 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.6.0"
+#define kCPSVersionString @"0.6.1"
 
 // ============================================================================
 // Rootless-safe Paths & Localhost IPC Ports
@@ -287,4 +287,35 @@ static inline NSString *CPSHUDSourceDisplayName(CPSHUDSource source) {
         case CPSHUDSourceAuto:    return @"Tự động (VM/GF/WZ)";
     }
     return @"Tự động";
+}
+
+/// Unified filter: ONLY real installed, non-hidden iPhone Home Screen apps
+/// (never injects virtual CarPlay-only/OEM/system daemons not on the iPhone Home Screen).
+static inline NSString *CPSAllowedHomeScreenBundleIDFromProxy(id proxy, NSSet<NSString *> *excludedSet) {
+    if (!proxy) return nil;
+    NSString *bid = CPSSafeInvoke(proxy, @"applicationIdentifier");
+    if (![bid isKindOfClass:[NSString class]] || !bid.length) return nil;
+    if ([bid isEqualToString:@"com.carplaysplit.app"]) return nil;
+    if (excludedSet && [excludedSet containsObject:bid]) return nil;
+    if (!CPSSafeInvokeBool(proxy, @"isInstalled", YES)) return nil;
+    if (CPSSafeInvokeBool(proxy, @"isPlaceholder", NO)) return nil;
+    if (CPSSafeInvokeBool(proxy, @"isLaunchProhibited", NO)) return nil;
+    if (CPSSafeInvokeBool(proxy, @"isRestricted", NO)) return nil;
+
+    NSArray *tags = CPSSafeInvoke(proxy, @"appTags");
+    if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) return nil;
+
+    if ([bid hasPrefix:@"com.apple."]) {
+        BOOL allowAppleHomeApp = ([bid isEqualToString:@"com.apple.Maps"] ||
+                                  [bid isEqualToString:@"com.apple.mobilesafari"] ||
+                                  [bid isEqualToString:@"com.apple.Music"] ||
+                                  [bid isEqualToString:@"com.apple.MobileSMS"] ||
+                                  [bid isEqualToString:@"com.apple.mobilephone"] ||
+                                  [bid isEqualToString:@"com.apple.mobilecal"] ||
+                                  [bid isEqualToString:@"com.apple.podcasts"] ||
+                                  [bid isEqualToString:@"com.apple.iBooks"]);
+        if (!allowAppleHomeApp) return nil;
+    }
+
+    return bid;
 }

@@ -2337,23 +2337,10 @@ static NSString *CPSManagerFriendlyNameForBundleID(NSString *bid) {
     NSMutableDictionary<NSString *, CPSCarPlayManagedAppItem *> *byBundle = [NSMutableDictionary dictionary];
 
     for (id p in proxies) {
-        NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
-        if (!bid.length || [excludedSet containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
-        if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
-        NSArray *tags = CPSSafeInvoke(p, @"appTags");
-        if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
+        NSString *bid = CPSAllowedHomeScreenBundleIDFromProxy(p, excludedSet);
+        if (!bid.length) continue;
 
         BOOL isNative = [nativeSet containsObject:bid];
-        BOOL isAppleStock = [bid hasPrefix:@"com.apple."];
-        BOOL allowApple = (isNative ||
-                           [bid isEqualToString:@"com.apple.Maps"] ||
-                           [bid isEqualToString:@"com.apple.mobilesafari"] ||
-                           [bid isEqualToString:@"com.apple.Music"] ||
-                           [bid isEqualToString:@"com.apple.MobileSMS"] ||
-                           [bid isEqualToString:@"com.apple.mobilephone"] ||
-                           [bid isEqualToString:@"com.apple.mobilecal"]);
-        if (isAppleStock && !allowApple) continue;
-
         NSString *name = CPSSafeInvoke(p, @"localizedName");
         if (!name.length) name = CPSManagerFriendlyNameForBundleID(bid);
 
@@ -2370,25 +2357,6 @@ static NSString *CPSManagerFriendlyNameForBundleID(NSString *bid) {
         item.isNativeCarPlay = isNative;
         item.defaultRank = CPSManagerDefaultPriorityRank(bid, isNative);
         byBundle[bid] = item;
-    }
-
-    // Include virtual CarPlay-only stock apps cached from real CarPlayApp sessions (e.g. CarPlay Settings)
-    NSMutableSet<NSString *> *extraNative = [NSMutableSet setWithArray:prefs.cachedNativeCarPlayBundleIDs ?: @[]];
-    [extraNative addObject:@"com.apple.CarPlaySettings"];
-    for (NSString *nbid in extraNative) {
-        if (!nbid.length || byBundle[nbid] || [excludedSet containsObject:nbid] || [nbid isEqualToString:@"com.carplaysplit.app"]) continue;
-        UIImage *icon = nil;
-        if (hasIconSel) {
-            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, nbid, 0, scale);
-        }
-        if (!icon) icon = CPSManagerFallbackIconForBundleID(nbid);
-        CPSCarPlayManagedAppItem *item = [[CPSCarPlayManagedAppItem alloc] init];
-        item.bundleID = nbid;
-        item.displayName = CPSManagerFriendlyNameForBundleID(nbid);
-        item.iconImage = icon;
-        item.isNativeCarPlay = YES;
-        item.defaultRank = CPSManagerDefaultPriorityRank(nbid, YES);
-        byBundle[nbid] = item;
     }
 
     NSMutableArray<CPSCarPlayManagedAppItem *> *vis = [NSMutableArray array];
