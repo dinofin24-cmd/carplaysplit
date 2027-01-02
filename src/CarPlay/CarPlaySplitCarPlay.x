@@ -9,6 +9,7 @@ static CGFloat gCPSHybridRatio = 0.50;
 static UIEdgeInsets gCPSDockInsets = {0, 0, 0, 0};
 static __weak id gCurrentDashboard = nil;
 static __weak UIViewController *gDashboardRootVC = nil;
+static __weak id gAppDockVC = nil;
 static int gCPListenFD = -1;
 static dispatch_source_t gCPReadSource = nil;
 static dispatch_queue_t gCPQueue = nil;
@@ -168,6 +169,110 @@ static id CPSLookupDBApplicationForBundleID(id ctrl, NSString *bundleID) {
     return nil;
 }
 
+static BOOL CPSIsNativeCarPlayAppActive(id dash) {
+    if (!dash) return NO;
+    if (CPSSafeInvokeBool(dash, @"showingApp", NO)) return YES;
+    @try {
+        id ws = CPSSafeInvoke(dash, @"workspace");
+        id st = CPSSafeInvoke(ws, @"state");
+        if (st) {
+            id baseEnt = CPSSafeInvoke(st, @"baseEntity");
+            id stackedEnt = CPSSafeInvoke(st, @"stackedEntity");
+            for (id ent in @[baseEnt ?: [NSNull null], stackedEnt ?: [NSNull null]]) {
+                if (!ent || [ent isKindOfClass:[NSNull class]]) continue;
+                if (CPSSafeInvokeBool(ent, @"isApplicationEntity", NO)) return YES;
+                if (CPSSafeInvoke(ent, @"application") != nil) return YES;
+                NSString *clsName = NSStringFromClass([ent class]) ?: @"";
+                if ([clsName containsString:@"ApplicationSceneEntity"]) return YES;
+            }
+        }
+    } @catch (NSException *__unused e) {}
+    return NO;
+}
+
+static void CPSReportNativeShowingState(id dash) {
+    id d = dash ?: gCurrentDashboard;
+    if (!d) return;
+    BOOL showing = CPSIsNativeCarPlayAppActive(d);
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"CP_NATIVE_STATE|%d", showing ? 1 : 0]);
+}
+
+static NSString *CPSCompactMethodSummary(Class cls, NSArray<NSString *> *keywords) {
+    if (!cls) return @"nil";
+    unsigned int count = 0;
+    Method *list = class_copyMethodList(cls, &count);
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    for (unsigned int i = 0; i < count; i++) {
+        NSString *sel = NSStringFromSelector(method_getName(list[i]));
+        BOOL match = (keywords.count == 0);
+        for (NSString *kw in keywords) {
+            if ([sel rangeOfString:kw options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                match = YES;
+                break;
+            }
+        }
+        if (match) [hits addObject:sel];
+    }
+    if (list) free(list);
+    if (hits.count > 14) [hits removeObjectsInRange:NSMakeRange(14, hits.count - 14)];
+    return [hits componentsJoinedByString:@","] ?: @"";
+}
+
+static id CPSBuildMutableWorkspaceChangeRequest(id item, NSString **outReqClsName) {
+    if (!item) return nil;
+    id req = nil;
+    Class mutCls = NSClassFromString(@"DBMutableWorkspaceStateChangeRequest");
+    Class reqCls = NSClassFromString(@"DBWorkspaceStateChangeRequest");
+
+    if (mutCls) {
+        req = [[mutCls alloc] init];
+    }
+    if (!req && reqCls) {
+        id base = [[reqCls alloc] init];
+        if (!base) base = CPSSafeInvoke(reqCls, @"request");
+        if (base && [base respondsToSelector:@selector(mutableCopy)]) {
+            req = [base mutableCopy];
+        } else {
+            req = base;
+        }
+    }
+    if (outReqClsName) {
+        *outReqClsName = req ? NSStringFromClass([req class]) : @"nil";
+    }
+    if (!req) return nil;
+
+    if ([req respondsToSelector:NSSelectorFromString(@"addChangeItem:")]) {
+        CPSSafeInvokeVoid1(req, @"addChangeItem:", item);
+        return req;
+    }
+    if ([req respondsToSelector:NSSelectorFromString(@"setChangeItems:")]) {
+        CPSSafeInvokeVoid1(req, @"setChangeItems:", @[item]);
+        return req;
+    }
+    if ([req respondsToSelector:NSSelectorFromString(@"addChangeItems:")]) {
+        CPSSafeInvokeVoid1(req, @"addChangeItems:", @[item]);
+        return req;
+    }
+    return nil;
+}
+
+static BOOL CPSDispatchWorkspaceChangeRequest(id ws, id req, NSString **outMethod) {
+    if (!ws || !req) return NO;
+    SEL reqStateSel = NSSelectorFromString(@"requestStateChange:");
+    if ([ws respondsToSelector:reqStateSel]) {
+        CPSSafeInvokeVoid1(ws, @"requestStateChange:", req);
+        if (outMethod) *outMethod = @"ws.requestStateChange:";
+        return YES;
+    }
+    SEL reqStateCompSel = NSSelectorFromString(@"requestStateChange:completion:");
+    if ([ws respondsToSelector:reqStateCompSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(ws, reqStateCompSel, req, nil);
+        if (outMethod) *outMethod = @"ws.requestStateChange:completion:";
+        return YES;
+    }
+    return NO;
+}
+
 static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
     if (!bundleID.length) return;
     id d = gCurrentDashboard;
@@ -176,12 +281,13 @@ static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
     id ws = CPSSafeInvoke(d, @"workspace");
 
     BOOL requested = NO;
+    NSString *usedMethod = @"none";
+    NSString *reqClsName = @"none";
     @try {
-        Class reqCls = NSClassFromString(@"DBWorkspaceStateChangeRequest");
         Class itemCls = NSClassFromString(@"DBDashboardWorkspaceStateApplicationSceneChangeItem");
         Class entCls = NSClassFromString(@"DBDashboardApplicationSceneEntity");
 
-        if (ws && reqCls && itemCls && app) {
+        if (ws && itemCls && app) {
             id item = nil;
             SEL initWithApp = NSSelectorFromString(@"initWithApplication:");
             SEL initWithAppAct = NSSelectorFromString(@"initWithApplication:activationSettings:");
@@ -212,12 +318,55 @@ static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
             }
 
             if (item) {
-                id req = [[reqCls alloc] init];
-                if (req && [req respondsToSelector:NSSelectorFromString(@"addChangeItem:")] &&
-                    [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
-                    CPSSafeInvokeVoid1(req, @"addChangeItem:", item);
-                    CPSSafeInvokeVoid1(ws, @"requestStateChange:", req);
+                // Ensure changeType is Activate (1) when DBDashboardWorkspaceStateChangeItem defaults to 0 (None)
+                if ([item respondsToSelector:NSSelectorFromString(@"changeType")] &&
+                    [item respondsToSelector:NSSelectorFromString(@"setChangeType:")]) {
+                    if (CPSSafeInvokeInt(item, @"changeType", -1) == 0) {
+                        CPSSafeInvokeVoidInt(item, @"setChangeType:", 1);
+                    }
+                }
+                id req = CPSBuildMutableWorkspaceChangeRequest(item, &reqClsName);
+                if (req) {
+                    requested = CPSDispatchWorkspaceChangeRequest(ws, req, &usedMethod);
+                }
+            }
+        }
+
+        // Fallback Strategy 2: DBAppDockViewControllerDelegate / DBDashboard direct app selection
+        if (!requested) {
+            id dockVC = gAppDockVC;
+            id dockDel = CPSSafeInvoke(dockVC, @"appDockViewControllerDelegate");
+            NSArray *targets = @[dockDel ?: [NSNull null], d ?: [NSNull null]];
+            SEL selBid = NSSelectorFromString(@"appDockViewController:didSelectBundleID:");
+            SEL selApp = NSSelectorFromString(@"appDockViewController:didSelectApplication:");
+            SEL selAct = NSSelectorFromString(@"activateApplication:");
+            SEL selOpenBid = NSSelectorFromString(@"openApplicationWithBundleIdentifier:");
+
+            for (id tgt in targets) {
+                if (!tgt || [tgt isKindOfClass:[NSNull class]]) continue;
+                if ([tgt respondsToSelector:selBid]) {
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(tgt, selBid, dockVC, bundleID);
                     requested = YES;
+                    usedMethod = @"dockDelegate.didSelectBundleID:";
+                    break;
+                }
+                if (app && [tgt respondsToSelector:selApp]) {
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(tgt, selApp, dockVC, app);
+                    requested = YES;
+                    usedMethod = @"dockDelegate.didSelectApplication:";
+                    break;
+                }
+                if (app && [tgt respondsToSelector:selAct]) {
+                    CPSSafeInvokeVoid1(tgt, @"activateApplication:", app);
+                    requested = YES;
+                    usedMethod = @"dashboard.activateApplication:";
+                    break;
+                }
+                if ([tgt respondsToSelector:selOpenBid]) {
+                    CPSSafeInvokeVoid1(tgt, @"openApplicationWithBundleIdentifier:", bundleID);
+                    requested = YES;
+                    usedMethod = @"dashboard.openApplicationWithBundleIdentifier:";
+                    break;
                 }
             }
         }
@@ -225,19 +374,23 @@ static void CPSLaunchNativeCarPlayApp(NSString *bundleID) {
         CPSLog(@"CARPLAY", @"Native launch exception for %@: %@", bundleID, e.reason);
     }
 
-    CPSLog(@"CARPLAY", @"Native CarPlay launch %@ (app=%d ws=%d requested=%d)",
-           bundleID, app ? 1 : 0, ws ? 1 : 0, requested ? 1 : 0);
+    CPSLog(@"CARPLAY", @"Native CarPlay launch %@ (app=%d ws=%d requested=%d method=%@ reqCls=%@)",
+           bundleID, app ? 1 : 0, ws ? 1 : 0, requested ? 1 : 0, usedMethod, reqClsName);
 
     if (!requested) {
+        CPSLog(@"CARPLAY", @"Native launch diag: ws=[%@] req=[%@] mutReq=[%@]",
+               CPSCompactMethodSummary([ws class], @[@"request", @"state", @"change", @"event"]),
+               CPSCompactMethodSummary(NSClassFromString(@"DBWorkspaceStateChangeRequest"), @[@"add", @"item", @"change", @"mutable", @"init"]),
+               CPSCompactMethodSummary(NSClassFromString(@"DBMutableWorkspaceStateChangeRequest"), @[@"add", @"item", @"change"]));
         CPSSendUDPPacket(kCPSUDPPortSpringBoard, [@"CP_NATIVE_LAUNCH_FAIL|" stringByAppendingString:bundleID]);
         return;
     }
 
     // Verify native transition took effect; notify SpringBoard of actual showingApp state
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id dashNow = gCurrentDashboard;
         if (dashNow) {
-            BOOL showing = CPSSafeInvokeBool(dashNow, @"showingApp", YES);
+            BOOL showing = CPSIsNativeCarPlayAppActive(dashNow);
             CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"CP_NATIVE_STATE|%d", showing ? 1 : 0]);
             if (!showing) {
                 CPSLog(@"CARPLAY", @"Native launch %@ did not enter showingApp -> signaling SpringBoard fallback", bundleID);
@@ -331,6 +484,7 @@ static void CPSSendMetricsToSpringBoard(id dash, NSString *reason) {
         fullBounds.origin.x, fullBounds.origin.y, fullBounds.size.width, fullBounds.size.height,
         dockRight ? 1 : 0, wireless ? 1 : 0, cleanID];
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, pkt);
+    CPSReportNativeShowingState(d);
     CPSLog(@"CARPLAY", @"Sent metrics (%@): content=%@ full=%@ wireless=%d",
            reason, NSStringFromCGRect(contentFrame), NSStringFromCGRect(fullBounds), wireless);
 }
@@ -381,22 +535,24 @@ static void CPSNavigateCarPlayToAppGridHome(void) {
     id rootVC = gDashboardRootVC ?: CPSSafeInvoke(d, @"rootViewController");
     if (!d) return;
 
-    BOOL showingApp = CPSSafeInvokeBool(d, @"showingApp", NO);
+    BOOL showingApp = CPSIsNativeCarPlayAppActive(d);
     BOOL usedWorkspace = NO;
 
     @try {
         if (showingApp) {
             id ws = CPSSafeInvoke(d, @"workspace");
-            Class reqCls = NSClassFromString(@"DBWorkspaceStateChangeRequest");
             Class homeItemCls = NSClassFromString(@"DBDashboardWorkspaceStateHomescreenChangeItem");
-            if (ws && reqCls && homeItemCls) {
-                id req = [[reqCls alloc] init];
+            if (ws && homeItemCls) {
                 id item = [[homeItemCls alloc] init];
-                if (req && item && [req respondsToSelector:NSSelectorFromString(@"addChangeItem:")] &&
-                    [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
-                    CPSSafeInvokeVoid1(req, @"addChangeItem:", item);
-                    CPSSafeInvokeVoid1(ws, @"requestStateChange:", req);
-                    usedWorkspace = YES;
+                if (item && [item respondsToSelector:NSSelectorFromString(@"changeType")] &&
+                    [item respondsToSelector:NSSelectorFromString(@"setChangeType:")]) {
+                    if (CPSSafeInvokeInt(item, @"changeType", -1) == 0) {
+                        CPSSafeInvokeVoidInt(item, @"setChangeType:", 1);
+                    }
+                }
+                id req = CPSBuildMutableWorkspaceChangeRequest(item, NULL);
+                if (req) {
+                    usedWorkspace = CPSDispatchWorkspaceChangeRequest(ws, req, NULL);
                 }
             }
             if (!usedWorkspace) {
@@ -456,10 +612,7 @@ static void CPSStartCarPlayUDPListener(void) {
                         gCPSHybridRatio = ratio;
                         gCPSHybridNativeOnRight = nativeRight;
                         CPSApplyHybridInsetsToRootVC();
-                        if (gCurrentDashboard) {
-                            BOOL showing = CPSSafeInvokeBool(gCurrentDashboard, @"showingApp", NO);
-                            CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"CP_NATIVE_STATE|%d", showing ? 1 : 0]);
-                        }
+                        CPSReportNativeShowingState(gCurrentDashboard);
                     });
                 }
             } else if ([msg hasPrefix:@"SB_DOCK_INSET|"]) {
@@ -574,6 +727,18 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
     CPSSendUDPPacket(kCPSUDPPortSpringBoard, @"CP_SCREEN_UNAVAILABLE");
 }
 
+- (void)setShowingApp:(BOOL)showing {
+    %orig;
+    gCurrentDashboard = self;
+    CPSReportNativeShowingState(self);
+}
+
+- (void)workspace:(id)ws stateDidChangeFromState:(id)fromState toState:(id)toState {
+    %orig;
+    gCurrentDashboard = self;
+    CPSReportNativeShowingState(self);
+}
+
 %end
 
 %end // DB_DASHBOARD_HOOKS
@@ -606,6 +771,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
 
 - (void)viewDidLoad {
     %orig;
+    gAppDockVC = self;
     if (CPSNativeDockShouldBeHidden()) {
         UIView *v = CPSSafeInvoke(self, @"view");
         if ([v isKindOfClass:[UIView class]]) {
@@ -618,6 +784,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    gAppDockVC = self;
     BOOL hide = CPSNativeDockShouldBeHidden();
     UIView *v = CPSSafeInvoke(self, @"view");
     if ([v isKindOfClass:[UIView class]]) {
@@ -629,6 +796,7 @@ static NSTimeInterval gLastScreenAvailableMetricsTS = 0;
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    gAppDockVC = self;
     BOOL hide = CPSNativeDockShouldBeHidden();
     UIView *v = CPSSafeInvoke(self, @"view");
     if ([v isKindOfClass:[UIView class]]) {

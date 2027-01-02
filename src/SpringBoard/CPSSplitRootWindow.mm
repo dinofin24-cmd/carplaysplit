@@ -650,7 +650,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (!self.dockView.hidden && !self.dockAutoHidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
     if (!self.layoutButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
     if (!self.nativeSwitchButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.nativeSwitchButton.frame, -6.0, -6.0), pt)) return YES;
-    if (!self.nativeEmptyAddButton.hidden && CGRectContainsPoint(CGRectInset(self.nativeEmptyAddButton.frame, -6.0, -6.0), pt)) return YES;
+    if (!self.nativeEmptyAddButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.nativeEmptyAddButton.frame, -6.0, -6.0), pt)) return YES;
     if (!self.dividerSwapButton.hidden && (self.chromeControlsVisible || self.isDraggingDivider) && CGRectContainsPoint(CGRectInset(self.dividerSwapButton.frame, -6.0, -6.0), pt)) return YES;
     if (!self.dividerView.hidden && (self.chromeControlsVisible || self.isDraggingDivider) && CGRectContainsPoint(self.dividerView.frame, pt)) return YES;
     if (!self.trafficHUDView.hidden && CGRectContainsPoint(CGRectInset(self.trafficHUDView.frame, -4.0, -4.0), pt)) return YES;
@@ -1256,8 +1256,8 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                                                          addW,
                                                          addH);
             self.nativeEmptyAddButton.layer.cornerRadius = addH * 0.5;
-            self.nativeEmptyAddButton.alpha = 1.0;
-            self.nativeEmptyAddButton.userInteractionEnabled = YES;
+            self.nativeEmptyAddButton.alpha = self.chromeControlsVisible ? 1.0 : 0.0;
+            self.nativeEmptyAddButton.userInteractionEnabled = self.chromeControlsVisible;
         } else {
             self.nativeEmptyAddButton.alpha = 0.0;
             self.nativeEmptyAddButton.userInteractionEnabled = NO;
@@ -1467,20 +1467,24 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     BOOL hasSplitDiv = (hasNativeHalf || self.layoutMode == CPSLayoutModeDualSplit);
     BOOL showDivider = (hasSplitDiv && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
     BOOL showNativeBtn = (hasNativeHalf && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+    BOOL showNativeEmptyAdd = (showNativeBtn && !self.nativeCarPlayShowingApp);
     BOOL divVis = showDivider && (visible || self.isDraggingDivider);
 
     self.layoutButton.userInteractionEnabled = (showLayoutBtn && visible);
     self.nativeSwitchButton.userInteractionEnabled = (showNativeBtn && visible);
+    self.nativeEmptyAddButton.userInteractionEnabled = (showNativeEmptyAdd && visible);
     self.dividerView.userInteractionEnabled = divVis;
     self.dividerSwapButton.userInteractionEnabled = divVis;
 
     CGFloat layoutAlpha = (showLayoutBtn && visible) ? 1.0 : 0.0;
     CGFloat nativeAlpha = (showNativeBtn && visible) ? 1.0 : 0.0;
+    CGFloat nativeEmptyAlpha = (showNativeEmptyAdd && visible) ? 1.0 : 0.0;
     CGFloat divAlpha = divVis ? 1.0 : 0.0;
 
     void (^applyAlpha)(void) = ^{
         self.layoutButton.alpha = layoutAlpha;
         self.nativeSwitchButton.alpha = nativeAlpha;
+        self.nativeEmptyAddButton.alpha = nativeEmptyAlpha;
         self.dividerView.alpha = divAlpha;
         self.dividerSwapButton.alpha = divAlpha;
     };

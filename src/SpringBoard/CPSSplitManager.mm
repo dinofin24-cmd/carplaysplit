@@ -26,6 +26,7 @@
 @property (nonatomic, assign) CGSize lastYTWatchWinSize;
 @property (nonatomic, assign) CGRect lastYTWatchPlayerRect;
 @property (nonatomic, assign) BOOL gpuWasUnblankedByUs;
+@property (nonatomic, assign) BOOL carPlayAppReportedShowingApp;
 - (void)activateFavoritePresetAtIndex:(NSInteger)presetIndex;
 - (void)activateStandbyMode;
 @end
@@ -396,6 +397,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             self.rootWindow.splitRatio = prefs.defaultSplitRatio;
             [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
             [self.rootWindow show];
+            [self refreshNativeCarPlayShowingAppState];
             [[CPSIPCBridge sharedInstance] requestNativeAppsFromCarPlayApp];
             [self scheduleAutoLaunchPresetIfConfigured];
             [self syncAllClientStates];
@@ -439,6 +441,7 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)destroyWindowAndCleanup {
     [self restoreAutoDimBrightnessIfNeeded];
+    self.carPlayAppReportedShowingApp = NO;
     if (!self.rootWindow) return;
 
     BOOL wasRealCarPlay = !self.rootWindow.isDebugMainScreen;
@@ -458,6 +461,83 @@ static float (*CPSGetBacklightFn(void))(void) {
         [self killBackgroundMapAppsNow];
     }
     [self reblankGPUIfLockedAndIdle];
+}
+
+#pragma mark - Native CarPlay Scene Ground-Truth Detection
+
+static BOOL CPSIsSystemCarPlaySceneBundleID(NSString *bid) {
+    if (!bid.length) return YES;
+    if ([bid isEqualToString:@"com.apple.springboard"] ||
+        [bid isEqualToString:@"com.apple.CarPlayApp"] ||
+        [bid isEqualToString:@"com.apple.CarPlayWallpaper"] ||
+        [bid isEqualToString:@"com.apple.CarPlaySplashScreen"] ||
+        [bid isEqualToString:@"com.apple.CarPlayTemplateUIHost"] ||
+        [bid isEqualToString:@"com.apple.InCallService"] ||
+        [bid isEqualToString:@"com.apple.Siri"] ||
+        [bid isEqualToString:@"com.apple.siri"] ||
+        [bid isEqualToString:@"com.apple.VoiceControl"] ||
+        [bid isEqualToString:@"com.apple.CarCamera"] ||
+        [bid isEqualToString:@"com.apple.CarClimate"] ||
+        [bid isEqualToString:@"com.apple.CarRadio"] ||
+        [bid isEqualToString:@"com.apple.MusicUIService"] ||
+        [bid isEqualToString:@"com.carplaysplit.app"]) {
+        return YES;
+    }
+    if ([bid hasPrefix:@"com.apple.CarPlay"] && ![bid isEqualToString:@"com.apple.CarPlaySettings"]) {
+        return YES;
+    }
+    return NO;
+}
+
+- (BOOL)hasForegroundNativeCarPlayAppScene {
+    id sceneMgr = CPSSafeInvoke(NSClassFromString(@"FBSceneManager"), @"sharedInstance");
+    if (!sceneMgr) return NO;
+    SEL enumSel = NSSelectorFromString(@"enumerateScenesWithBlock:");
+    if (![sceneMgr respondsToSelector:enumSel]) return NO;
+
+    __block BOOL found = NO;
+    @try {
+        ((void (*)(id, SEL, void (^)(id, BOOL *)))objc_msgSend)(sceneMgr, enumSel, ^(id scene, BOOL *stop) {
+            if (!scene) return;
+            if ([scene respondsToSelector:@selector(isValid)] && !CPSSafeInvokeBool(scene, @"isValid", YES)) return;
+            id settings = CPSSafeInvoke(scene, @"settings");
+            if (!settings || !CPSSafeInvokeBool(settings, @"isForeground", NO)) return;
+
+            id dispCfg = CPSSafeInvoke(settings, @"displayConfiguration");
+            id dispID = CPSSafeInvoke(dispCfg, @"identity") ?: CPSSafeInvoke(settings, @"displayIdentity");
+            BOOL isCar = CPSSafeInvokeBool(dispID, @"isCarDisplay", NO);
+            if (!isCar && dispID) {
+                NSString *desc = [dispID description] ?: @"";
+                if ([desc containsString:@"Car["] || [desc containsString:@"CarDisplay"]) isCar = YES;
+            }
+            if (!isCar && dispCfg && !CPSSafeInvokeBool(dispCfg, @"isMainDisplay", YES)) {
+                NSString *desc = [dispCfg description] ?: @"";
+                if ([desc containsString:@"Car"] || [desc containsString:@"Stark"]) isCar = YES;
+            }
+            if (!isCar) return;
+
+            id proc = CPSSafeInvoke(scene, @"clientProcess");
+            NSString *bid = CPSSafeInvoke(proc, @"bundleIdentifier");
+            if (!bid.length) {
+                id handle = CPSSafeInvoke(scene, @"clientHandle");
+                bid = CPSSafeInvoke(handle, @"bundleIdentifier");
+            }
+            if ([bid isKindOfClass:[NSString class]] && bid.length && !CPSIsSystemCarPlaySceneBundleID(bid)) {
+                found = YES;
+                if (stop) *stop = YES;
+            }
+        });
+    } @catch (NSException *__unused e) {}
+    return found;
+}
+
+- (void)refreshNativeCarPlayShowingAppState {
+    if (!self.rootWindow || self.rootWindow.isDebugMainScreen) return;
+    BOOL effective = self.carPlayAppReportedShowingApp || [self hasForegroundNativeCarPlayAppScene];
+    if (self.rootWindow.nativeCarPlayShowingApp != effective) {
+        self.rootWindow.nativeCarPlayShowingApp = effective;
+        [self.rootWindow relayoutAnimated:NO];
+    }
 }
 
 #pragma mark - Hosted State & Deep Map Freeze
@@ -549,6 +629,9 @@ static float (*CPSGetBacklightFn(void))(void) {
     BOOL hybrid = (self.rootWindow &&
                    (self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative ||
                     self.rootWindow.layoutMode == CPSLayoutModeBento3));
+    if (hybrid) {
+        [self refreshNativeCarPlayShowingAppState];
+    }
     CGFloat ratio = self.rootWindow ? self.rootWindow.splitRatio : 0.50;
     BOOL nativeOnRight = (self.rootWindow && self.rootWindow.hybridNativeOnRight);
     [[CPSIPCBridge sharedInstance] sendHybridStateToCarPlayApp:hybrid splitRatio:ratio nativeOnRight:nativeOnRight];
@@ -1639,6 +1722,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
                                              screenID:(NSString *)screenID {
     [self handleCarPlayConnectionChanged];
     [self.rootWindow updateCarPlayMetricsContentFrame:contentFrame fullBounds:fullBounds dockRight:dockRight];
+    [self refreshNativeCarPlayShowingAppState];
 }
 
 - (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs {
@@ -1651,11 +1735,8 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 }
 
 - (void)ipcBridgeDidReceiveNativeCarPlayShowingApp:(BOOL)showingApp {
-    if (!self.rootWindow || self.rootWindow.isDebugMainScreen) return;
-    if (self.rootWindow.nativeCarPlayShowingApp != showingApp) {
-        self.rootWindow.nativeCarPlayShowingApp = showingApp;
-        [self.rootWindow relayoutAnimated:NO];
-    }
+    self.carPlayAppReportedShowingApp = showingApp;
+    [self refreshNativeCarPlayShowingAppState];
 }
 
 - (void)ipcBridgeDidReceiveNativeLaunchFailureForBundleID:(NSString *)bundleID {

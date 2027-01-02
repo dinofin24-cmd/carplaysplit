@@ -131,16 +131,22 @@ static void CPSAppendPrefixSearch(NSMutableString *out, NSArray<NSString *> *pre
         [out writeToFile:kCPSProbeSBPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         CPSLog(@"PROBE", @"Saved SpringBoard runtime probe to %@ (%lu chars)", kCPSProbeSBPath, (unsigned long)out.length);
     } else if ([bid isEqualToString:@"com.apple.CarPlayApp"]) {
-        CPSAppendClassDump(out, @"DBDashboard", @[@"root", @"scene", @"workspace", @"statusBar", @"environment", @"screen", @"display", @"showing"]);
+        CPSAppendClassDump(out, @"DBDashboard", @[@"root", @"scene", @"workspace", @"statusBar", @"environment", @"screen", @"display", @"showing", @"app", @"dock", @"event", @"open", @"launch", @"activate", @"home"]);
+        CPSAppendClassDump(out, @"DBWorkspace", @[]);
+        CPSAppendClassDump(out, @"DBWorkspaceStateChangeRequest", @[]);
+        CPSAppendClassDump(out, @"DBMutableWorkspaceStateChangeRequest", @[]);
+        CPSAppendClassDump(out, @"DBDashboardWorkspaceOwner", @[]);
+        CPSAppendClassDump(out, @"DBDashboardWorkspaceState", @[]);
+        CPSAppendClassDump(out, @"DBDashboardWorkspaceStateChangeItem", @[]);
         CPSAppendClassDump(out, @"DBDashboardRootViewController", @[@"layoutEngine", @"home", @"content", @"dock", @"safeArea"]);
         CPSAppendClassDump(out, @"DBRootStatusBarViewController", @[@"dock", @"view", @"layout"]);
         CPSAppendClassDump(out, @"DBDashboardLayoutEngine", @[@"statusBar", @"area", @"frame", @"inset"]);
         CPSAppendClassDump(out, @"DBEnvironmentConfiguration", @[@"viewArea", @"wireless", @"rightHand", @"screen", @"display"]);
         CPSAppendClassDump(out, @"DBApplicationController", @[@"shared", @"app", @"library"]);
-        CPSAppendClassDump(out, @"DBDashboardWorkspaceStateApplicationSceneChangeItem", @[@"init", @"app", @"entity", @"activation", @"scene"]);
+        CPSAppendClassDump(out, @"DBDashboardWorkspaceStateApplicationSceneChangeItem", @[@"init", @"app", @"entity", @"activation", @"scene", @"change", @"pref"]);
         CPSAppendClassDump(out, @"DBDashboardApplicationSceneEntity", @[@"init", @"app", @"entity", @"scene"]);
-        CPSAppendClassDump(out, @"DBAppDockViewController", @[@"view", @"dock", @"hide", @"item"]);
-        CPSAppendPrefixSearch(out, @[@"DBDashboard", @"DBRootStatusBar", @"DBAppDock", @"DBWorkspace", @"DBEnvironment", @"CARApplication", @"CARDashboard"]);
+        CPSAppendClassDump(out, @"DBAppDockViewController", @[@"view", @"dock", @"hide", @"item", @"delegate"]);
+        CPSAppendPrefixSearch(out, @[@"DBDashboard", @"DBRootStatusBar", @"DBAppDock", @"DBWorkspace", @"DBMutable", @"DBEvent", @"DBEnvironment", @"CARApplication", @"CARDashboard"]);
 
         NSString *dir = [kCPSProbeCPPath stringByDeletingLastPathComponent];
         [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
