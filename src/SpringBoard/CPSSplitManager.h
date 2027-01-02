@@ -15,6 +15,8 @@
 - (void)setDebugMainScreenOverlay:(BOOL)enabled;
 
 - (BOOL)isBundleIDHostedOnCarPlay:(NSString *)bundleID;
+- (BOOL)isBundleIDProtectedAsHUDSource:(NSString *)bundleID;
+- (BOOL)isCarPlaySessionActive;
 - (BOOL)isSceneActivelyHosted:(id)fbScene;
 - (void)applyProtectedOverrideIfNeededForScene:(id)fbScene mutableSettings:(id)mutableSettings;
 - (BOOL)hasAnyHostedApp;

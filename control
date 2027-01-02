@@ -1,6 +1,6 @@
 Package: com.carplaysplit.tweak
 Name: CarPlaySplit
-Version: 0.5.8
+Version: 0.5.9
 Architecture: iphoneos-arm64
 Description: Standalone Home Screen OLED 3-Tab App (Màn hình / HUD / Chung) + CarPlay Split-Screen (Hybrid + Dual), Customizable 4-Position Dock (24h Clock, Vietnamese Lunar Calendar, Thermal Badge, 4 Apps, Home), Frosted-Glass QCVN Traffic Alert HUD with 16 Configurable Warning Signs + R411 Lane Bar (Vietmap LIVE / GOFA / Waze) for iPhone 11 / 11 Pro Max (iOS 26.0.1 Dopamine 3.0 Rootless).
 Maintainer: CarPlaySplit

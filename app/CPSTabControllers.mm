@@ -343,7 +343,7 @@
     }
 
     if (self.previewMetaLabel) {
-        self.previewMetaLabel.text = [NSString stringWithFormat:@"Nguồn: %@  •  Cỡ: %ld%%  •  %lu/16 biển  •  R411: %@\nKéo thả để di chuyển • Chạm 1 lần thu gọn • Ấn giữ đổi nguồn",
+        self.previewMetaLabel.text = [NSString stringWithFormat:@"Nguồn: %@  •  Cỡ: %ld%%  •  %lu/16 biển  •  R411: %@\nKéo thả để di chuyển • Luôn hiển thị đầy đủ • Ấn giữ đổi nguồn",
                                       CPSHUDSourceDisplayName(p.hudSource),
                                       (long)llround(s * 100.0),
                                       (unsigned long)CPSHUDSignEnabledCount(p.hudEnabledSignMask),

@@ -76,6 +76,7 @@ static BOOL gVMMainChannelBound = NO;
 static BOOL gVMCarChannelBound = NO;
 static Ivar gFlutterChannelNameIvar = NULL;
 static NSTimeInterval gVMLastAuthoritativeAlertTS = 0;
+static NSTimeInterval gVMLastUpcomingUpdateTS = 0;
 static NSArray<CPSVietMapAlertItem *> *gVMUpcomingAlerts = nil;
 static NSArray<CPSVietMapAlertItem *> *gVMStickyAlerts = nil;
 static NSString *gVMAdvanceLaneSpec = nil;
@@ -263,6 +264,10 @@ static void CPSEmitHUDLaneSpec(NSString *laneSpec) {
 static void CPSPublishVietMapHUDSnapshot(BOOL force) {
     if (!CPSIsHUDCollectorActiveNow() || !gMyBundleID.length) return;
     NSTimeInterval now = CACurrentMediaTime();
+
+    if (gVMUpcomingAlerts.count > 0 && gVMLastUpcomingUpdateTS > 0 && (now - gVMLastUpcomingUpdateTS) > 10.0) {
+        gVMUpcomingAlerts = nil;
+    }
 
     NSString *alertsSpec = CPSVietMapSerializeSyncAlerts(gVMUpcomingAlerts, gVMStickyAlerts, gHUDLastLimit);
     NSString *pkt = [NSString stringWithFormat:@"HUD_SYNC|%@|%ld|%ld|%@",
@@ -856,8 +861,10 @@ static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *metho
         if (unknowns.count) CPSLogUnknownVietMapDigests(unknowns, method);
         CPSUploadVietMapIconsIfNeeded(parsed);
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSTimeInterval now = CACurrentMediaTime();
             gVMUpcomingAlerts = parsed;
-            gVMLastAuthoritativeAlertTS = CACurrentMediaTime();
+            gVMLastUpcomingUpdateTS = parsed.count ? now : 0;
+            gVMLastAuthoritativeAlertTS = now;
             if (gHUDDebugLog) {
                 NSString *ser = CPSVietMapSerializeSyncAlerts(gVMUpcomingAlerts, gVMStickyAlerts, gHUDLastLimit);
                 CPSHUDDebugLogThrottled(@"VM_MAIN", method, [NSString stringWithFormat:@"upcoming=%lu sync=[%@]", (unsigned long)parsed.count, ser]);
@@ -2156,6 +2163,9 @@ static void CPSStartClientUDPBridge(void) {
                         gHUDSource = (CPSHUDSource)[hp[2] integerValue];
                         gHUDDebugLog = [hp[3] boolValue];
                         CPSSyncHUDCollectorTimer();
+                        if (gIsVietMapProcess && CPSIsHUDCollectorActiveNow() && gVMLastAuthoritativeAlertTS > 0) {
+                            CPSPublishVietMapHUDSnapshot(YES);
+                        }
                     }
                 } else if ([msg isEqualToString:@"CARPLAY_HOSTED|1"]) {
                     gIsHostedInCarPlay = YES;
@@ -2205,6 +2215,7 @@ static void CPSStartClientUDPBridge(void) {
                     CPSHandleCameraReturnResume();
                 } else if ([msg isEqualToString:@"LOW_MEM"]) {
                     [[NSURLCache sharedURLCache] removeAllCachedResponses];
+                    CPSResetUploadedIconKeys();
                 } else if ([msg hasPrefix:@"MEDIA_CMD|"]) {
                     CPSHandleMediaCommand([msg substringFromIndex:10]);
                 } else if ([msg hasPrefix:@"KB_"]) {

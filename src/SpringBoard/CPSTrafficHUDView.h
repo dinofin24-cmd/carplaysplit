@@ -19,7 +19,6 @@
 @property (nonatomic, assign) BOOL overspeedFlashEnabled;
 @property (nonatomic, assign) CGFloat hudScale;
 @property (nonatomic, assign) NSInteger distanceOffsetMeters;
-@property (nonatomic, assign) BOOL compactMode;
 
 /// Updates live speed (km/h, <0 means no GPS lock), QCVN speed limit (0 unchanged, <0 clear),
 /// upcoming traffic alert (code, optional numeric badgeValue e.g. 80 for next_speed, distanceMeters),

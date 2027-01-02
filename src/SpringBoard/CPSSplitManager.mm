@@ -361,9 +361,17 @@ static float (*CPSGetBacklightFn(void))(void) {
 
     if (connected) {
         self.debugSimulatorActive = NO;
-        if (!self.rootWindow || self.rootWindow.isDebugMainScreen) {
+        id cfg = [CPSDisplayHelper carPlayDisplayConfiguration];
+        BOOL staleDisplay = NO;
+        if (self.rootWindow && !self.rootWindow.isDebugMainScreen && cfg) {
+            id winCfg = CPSSafeInvoke(self.rootWindow.nativeWindow, @"displayConfiguration");
+            if (winCfg && ![winCfg isEqual:cfg]) {
+                staleDisplay = YES;
+                CPSLog(@"CARPLAY", @"Detected new CarPlay FBSDisplayConfiguration -> recreating CPSSplitRootWindow");
+            }
+        }
+        if (!self.rootWindow || self.rootWindow.isDebugMainScreen || staleDisplay) {
             [self destroyWindowAndCleanup];
-            id cfg = [CPSDisplayHelper carPlayDisplayConfiguration];
             self.rootWindow = [[CPSSplitRootWindow alloc] initWithDisplayConfiguration:cfg debugOnMainScreen:NO];
             self.rootWindow.delegate = self;
             self.rootWindow.leftPane.delegate = self;
@@ -374,6 +382,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self.rootWindow show];
             [[CPSIPCBridge sharedInstance] requestNativeAppsFromCarPlayApp];
             [self scheduleAutoLaunchPresetIfConfigured];
+            [self syncAllClientStates];
             CPSLog(@"CARPLAY", @"Attached CPSSplitRootWindow to live CarPlay display");
         }
     } else if (self.debugSimulatorActive) {
@@ -387,6 +396,7 @@ static float (*CPSGetBacklightFn(void))(void) {
             [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
             [self.rootWindow show];
             [self scheduleAutoLaunchPresetIfConfigured];
+            [self syncAllClientStates];
             CPSLog(@"CARPLAY", @"Attached FULL-SCREEN LANDSCAPE CarPlay Simulator on main iPhone screen");
         }
     } else {
@@ -447,6 +457,10 @@ static float (*CPSGetBacklightFn(void))(void) {
     @synchronized (self.hostedBundleIDs) {
         return self.hostedBundleIDs.count > 0;
     }
+}
+
+- (BOOL)isCarPlaySessionActive {
+    return (self.rootWindow != nil);
 }
 
 - (void)handleMemoryWarning {
@@ -1561,6 +1575,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
     [self.rootWindow.leftPane refreshAfterScreenReturn];
     [self.rootWindow.rightPane refreshAfterScreenReturn];
     [self.rootWindow.bottomPane refreshAfterScreenReturn];
+    [self syncAllClientStates];
 
     if ([CPSPreferences sharedInstance].wirelessAndCameraFixEnabled) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

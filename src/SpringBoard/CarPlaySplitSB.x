@@ -78,14 +78,24 @@ static NSString *CPSBundleIDFromScene(id scene) {
 
 %end
 
-// Keep all CarPlaySplit-hosted apps awake when the iPhone 11 / 11 Pro Max locks (verified against iOS 26.0.1 probe)
+// Keep all CarPlaySplit-hosted apps AND active background HUD source (e.g. VietMap Live) awake when iPhone locks during CarPlay
+static BOOL CPSShouldKeepSceneAwakeUnderLock(id scene) {
+    if (!scene) return NO;
+    CPSSplitManager *mgr = [CPSSplitManager sharedInstance];
+    if ([mgr isSceneActivelyHosted:scene]) return YES;
+    NSString *bid = CPSBundleIDFromScene(scene);
+    if (!bid.length) return NO;
+    if ([mgr isBundleIDHostedOnCarPlay:bid]) return YES;
+    if ([mgr isCarPlaySessionActive] && [mgr isBundleIDProtectedAsHUDSource:bid]) return YES;
+    return NO;
+}
+
 %hook SBMainDisplaySceneManager
 
 - (BOOL)suspendedUnderLockManager:(id)manager shouldPreventUnderLockForScene:(id)scene {
     if (!gCPSSafeGuardPaused && scene && [CPSPreferences sharedInstance].enabled) {
         @try {
-            if ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
-                [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)]) {
+            if (CPSShouldKeepSceneAwakeUnderLock(scene)) {
                 return YES;
             }
         } @catch (__unused NSException *e) {}
@@ -96,8 +106,7 @@ static NSString *CPSBundleIDFromScene(id scene) {
 - (BOOL)suspendedUnderLockManager:(id)manager shouldPreventSuspendUnderLockForScene:(id)scene {
     if (!gCPSSafeGuardPaused && scene && [CPSPreferences sharedInstance].enabled) {
         @try {
-            if ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
-                [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)]) {
+            if (CPSShouldKeepSceneAwakeUnderLock(scene)) {
                 return YES;
             }
         } @catch (__unused NSException *e) {}
@@ -108,8 +117,7 @@ static NSString *CPSBundleIDFromScene(id scene) {
 - (BOOL)suspendedUnderLockManager:(id)manager shouldPreventSuspendUnderLockForScene:(id)scene settings:(id)settings {
     if (!gCPSSafeGuardPaused && scene && [CPSPreferences sharedInstance].enabled) {
         @try {
-            if ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
-                [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)]) {
+            if (CPSShouldKeepSceneAwakeUnderLock(scene)) {
                 return YES;
             }
         } @catch (__unused NSException *e) {}
@@ -125,8 +133,7 @@ static NSString *CPSBundleIDFromScene(id scene) {
     BOOL shouldBg = %orig;
     if (shouldBg && !gCPSSafeGuardPaused && scene && [CPSPreferences sharedInstance].enabled) {
         @try {
-            if ([[CPSSplitManager sharedInstance] isSceneActivelyHosted:scene] ||
-                [[CPSSplitManager sharedInstance] isBundleIDHostedOnCarPlay:CPSBundleIDFromScene(scene)]) {
+            if (CPSShouldKeepSceneAwakeUnderLock(scene)) {
                 return NO;
             }
         } @catch (__unused NSException *e) {}

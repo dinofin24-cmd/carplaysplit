@@ -469,12 +469,9 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         _laneCanvasView = [[CPSLaneGuidanceView alloc] initWithFrame:CGRectZero];
         [_lanePillView addSubview:_laneCanvasView];
 
-        // Gestures: Drag anywhere, 1-Tap toggle compact mode, Long-press cycle source
+        // Gestures: Drag anywhere, Long-press cycle source (always full HUD — no compact collapse)
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         [self addGestureRecognizer:pan];
-
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
-        [self addGestureRecognizer:tap];
 
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
         lp.minimumPressDuration = 0.50;
@@ -637,7 +634,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 #pragma mark - Filtering & Expiry
 
 - (NSArray<CPSHUDAlertItem *> *)visibleFilteredAlerts {
-    if (self.compactMode) return @[];
     NSTimeInterval now = CACurrentMediaTime();
     NSMutableArray<CPSHUDAlertItem *> *list = [NSMutableArray array];
     for (CPSHUDAlertItem *item in self.activeAlerts) {
@@ -722,6 +718,9 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         distanceMeters:(NSInteger)distanceMeters
             badgeValue:(NSInteger)badgeValue
              sourceTag:(NSString *)sourceTag {
+    if (speedKmh >= 0 || alertCode.length) {
+        self.demoGeneration++;
+    }
     if (speedKmh >= 0) {
         self.speedKmh = MIN(speedKmh, 299);
     }
@@ -790,6 +789,9 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
           speedLimit:(NSInteger)speedLimit
           alertsSpec:(NSString *)alertsSpec
            sourceTag:(NSString *)sourceTag {
+    if (speedKmh >= 0 || alertsSpec.length) {
+        self.demoGeneration++;
+    }
     if (speedKmh >= 0) {
         self.speedKmh = MIN(speedKmh, 299);
     }
@@ -803,8 +805,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     }
 
     NSTimeInterval now = CACurrentMediaTime();
-    NSTimeInterval upcomingExp = now + 5.0; // VietMap ticks at 1Hz -> 5s prevents lingering passed signs
-    NSTimeInterval stickyExp   = now + 12.0;
+    NSTimeInterval upcomingExp = now + 7.5; // Generous 7.5s window prevents drop during brief background jitter
+    NSTimeInterval stickyExp   = now + 14.0;
     NSMutableArray<CPSHUDAlertItem *> *nextList = [NSMutableArray array];
     if (alertsSpec.length) {
         for (NSString *entry in [alertsSpec componentsSeparatedByString:@";"]) {
@@ -820,13 +822,18 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             BOOL isSticky   = (f.count >= 4) ? [f[3] boolValue] : NO;
             NSString *iKey  = (f.count >= 5 && f[4].length == 16) ? f[4] : nil;
 
-            if (!isSticky && distM > 0) {
-                NSInteger adj = distM + self.distanceOffsetMeters;
-                if (self.distanceOffsetMeters < 0 && adj <= 0) {
-                    // Car has already reached/passed the sign after GPS lag compensation
+            if (!isSticky) {
+                if (distM > 0) {
+                    NSInteger adj = distM + self.distanceOffsetMeters;
+                    if (self.distanceOffsetMeters < 0 && adj <= 0) {
+                        // Car has already reached/passed the sign after GPS lag compensation
+                        continue;
+                    }
+                    distM = MAX(1, adj);
+                } else if (self.distanceOffsetMeters < 0) {
+                    // VietMap emits 0m right as the car passes the sign; skip so it doesn't pop back after clearing at |offset|
                     continue;
                 }
-                distM = MAX(1, adj);
             }
 
             CPSHUDAlertItem *item = [[CPSHUDAlertItem alloc] init];
@@ -888,7 +895,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
 - (void)runDemoPreview {
     NSUInteger gen = ++self.demoGeneration;
-    self.compactMode = NO;
     self.temporaryNotice = nil;
     [self.activeAlerts removeAllObjects];
 
@@ -961,7 +967,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     }
     self.speedLabel.text = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
 
-    BOOL showIdleSource = (self.speedKmh < 0 && !self.compactMode && !self.temporaryNotice.length);
+    BOOL showIdleSource = (self.speedKmh < 0 && !self.temporaryNotice.length);
     self.sourceHintLabel.hidden = !showIdleSource;
     self.sourceHintLabel.text = self.sourceTag.length ? self.sourceTag : @"HUD";
     self.sourceHintLabel.font = [UIFont systemFontOfSize:MIN(MAX(7.5 * sc, 6.0), 13.0) weight:UIFontWeightBold];
@@ -987,7 +993,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         }
     }
 
-    BOOL showLanes = (!self.compactMode && self.laneGuidanceEnabled && self.activeLanes.count > 0);
+    BOOL showLanes = (self.laneGuidanceEnabled && self.activeLanes.count > 0);
     self.lanePillView.hidden = !showLanes;
     if (showLanes) {
         self.laneCanvasView.lanes = self.activeLanes;
@@ -1066,7 +1072,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     CGFloat laneW = 0.0;
     CGFloat totalH = mainH;
-    if (!self.compactMode && self.laneGuidanceEnabled && self.activeLanes.count > 0) {
+    if (self.laneGuidanceEnabled && self.activeLanes.count > 0) {
         CGFloat laneH = round((compactScreen ? 27.0 : 34.0) * sc);
         CGFloat laneGap = MAX(3.0, round((compactScreen ? 4.0 : 5.0) * sc));
         CGFloat perLane = round((compactScreen ? 26.0 : 34.0) * sc);
@@ -1184,11 +1190,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
             [self.delegate trafficHUDView:self didMoveToNormalizedPoint:norm];
         }
     }
-}
-
-- (void)handleTap {
-    self.compactMode = !self.compactMode;
-    [self applyVisualStateAnimated:YES];
 }
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)lp {
