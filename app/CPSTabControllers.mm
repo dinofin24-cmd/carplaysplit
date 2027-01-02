@@ -155,9 +155,28 @@
                                                 get:^BOOL { return [CPSPreferences sharedInstance].youtubeIPad2ColEnabled; }
                                                 set:^(BOOL v) { [[CPSPreferences sharedInstance] updateValue:@(v) forKey:@"youtubeIPad2ColEnabled"]; }];
 
-    CPSSettingSection *splitSec = [CPSSettingSection sectionWithHeader:@"BỐ CỤC CHIA ĐÔI CARPLAY"
-                                                                footer:@"Kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp để đổi bên. Chạm ô % để về 100%. Nếu app đã chỉnh tỷ lệ riêng thì sẽ ưu tiên hơn thanh mặc định. Bật YouTube giao diện iPad sẽ áp dụng full màn hình cho cả 3 chế độ (Hybrid, Chia đôi và 1 Màn)."
-                                                                  rows:@[modeRow, ratioRow, scaleRow, perAppScaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
+    CPSSettingRow *carPlayAppsRow = [CPSSettingRow modalRow:@"Quản lý ứng dụng trên CarPlay"
+                                                     symbol:@"square.grid.3x2.fill"
+                                                       tint:CPSOLEDSkyBlue()
+                                                     detail:^NSString * {
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        NSUInteger hiddenCnt = p.carPlayHiddenBundleIDs.count;
+        BOOL hasOrder = (p.carPlayAppOrderBundleIDs.count > 0);
+        if (hiddenCnt > 0 && hasOrder) {
+            return [NSString stringWithFormat:@"Ẩn %lu • Đã xếp", (unsigned long)hiddenCnt];
+        } else if (hiddenCnt > 0) {
+            return [NSString stringWithFormat:@"Đang ẩn %lu app", (unsigned long)hiddenCnt];
+        } else if (hasOrder) {
+            return @"Đã tùy chỉnh thứ tự";
+        }
+        return @"Hiện tất cả";
+    } onTap:^{
+        CPSPresentOLEDModal(weakSelf, [[CPSCarPlayAppsManagerModalController alloc] init]);
+    }];
+
+    CPSSettingSection *splitSec = [CPSSettingSection sectionWithHeader:@"BỐ CỤC & ỨNG DỤNG CARPLAY"
+                                                                footer:@"Quản lý ứng dụng cho phép ẩn/hiện và kéo thả sắp xếp thứ tự trang 1, 2, 3 cho cả Màn hình chính lẫn bảng Đổi app trên xe. Kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp để đổi bên. Chạm ô % để về 100%."
+                                                                  rows:@[carPlayAppsRow, modeRow, ratioRow, scaleRow, perAppScaleRow, defAppsRow, cinemaRow, kbRow, ytRow]];
 
     // Section 2: Thanh Dock 4 Vị Trí
     CPSSettingRow *dockOnRow = [CPSSettingRow switchRow:@"Hiển thị Thanh Dock CarPlaySplit"

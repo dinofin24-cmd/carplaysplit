@@ -481,13 +481,22 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 }
 
 - (void)reloadInstalledApps {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSMutableSet<NSString *> *nativeSet = [NSMutableSet setWithSet:CPSPickerKnownNativeCarPlayBundleIDs()];
     if (self.nativeCarPlayBundleIDs.count > 0) {
         [nativeSet unionSet:self.nativeCarPlayBundleIDs];
+    } else if (prefs.cachedNativeCarPlayBundleIDs.count > 0) {
+        [nativeSet addObjectsFromArray:prefs.cachedNativeCarPlayBundleIDs];
     }
 
     NSMutableDictionary<NSString *, CPSAppItem *> *byBundle = [NSMutableDictionary dictionary];
-    NSArray<NSString *> *excluded = [CPSPreferences sharedInstance].excludedBundleIDs ?: @[];
+    NSSet<NSString *> *excludedSet = [NSSet setWithArray:prefs.excludedBundleIDs ?: @[]];
+    NSSet<NSString *> *hiddenSet = [NSSet setWithArray:prefs.carPlayHiddenBundleIDs ?: @[]];
+    NSArray<NSString *> *savedOrder = prefs.carPlayAppOrderBundleIDs ?: @[];
+    NSMutableDictionary<NSString *, NSNumber *> *orderMap = [NSMutableDictionary dictionaryWithCapacity:savedOrder.count];
+    for (NSUInteger i = 0; i < savedOrder.count; i++) {
+        orderMap[savedOrder[i]] = @(i);
+    }
 
     Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
     id ws = CPSSafeInvoke(wsCls, @"defaultWorkspace");
@@ -499,7 +508,7 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 
     for (id p in proxies) {
         NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
-        if (!bid.length || [excluded containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
+        if (!bid.length || [excludedSet containsObject:bid] || [hiddenSet containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
         if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
         NSArray *tags = CPSSafeInvoke(p, @"appTags");
         if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
@@ -539,7 +548,7 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
             ? self.nativeCarPlayBundleIDs
             : [NSSet setWithObject:@"com.apple.CarPlaySettings"];
         for (NSString *nbid in extraNative) {
-            if (!nbid.length || byBundle[nbid] || [excluded containsObject:nbid] || [nbid isEqualToString:@"com.carplaysplit.app"]) continue;
+            if (!nbid.length || byBundle[nbid] || [excludedSet containsObject:nbid] || [hiddenSet containsObject:nbid] || [nbid isEqualToString:@"com.carplaysplit.app"]) continue;
             UIImage *icon = nil;
             if (hasIconSel) {
                 icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, nbid, 2, scale);
@@ -557,6 +566,13 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 
     NSMutableArray<CPSAppItem *> *list = [[byBundle allValues] mutableCopy];
     [list sortUsingComparator:^NSComparisonResult(CPSAppItem *a, CPSAppItem *b) {
+        NSNumber *oa = orderMap[a.bundleID];
+        NSNumber *ob = orderMap[b.bundleID];
+        if (oa && ob && oa.unsignedIntegerValue != ob.unsignedIntegerValue) {
+            return (oa.unsignedIntegerValue < ob.unsignedIntegerValue) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (oa && !ob) return NSOrderedAscending;
+        if (!oa && ob) return NSOrderedDescending;
         if (a.priorityRank != b.priorityRank) {
             return (a.priorityRank < b.priorityRank) ? NSOrderedAscending : NSOrderedDescending;
         }
@@ -567,12 +583,12 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
     self.emptyLabel.hidden = (list.count > 0);
     if (list.count == 0) {
         self.emptyLabel.text = (self.filterMode == CPSAppPickerFilterNativeCarPlay)
-            ? @"Chưa phát hiện app CarPlay gốc nào."
-            : @"Chưa có app UI Phone nào khả dụng.";
+            ? @"Không có app CarPlay gốc nào đang bật (kiểm tra mục Quản lý ứng dụng trên iPhone)."
+            : @"Không có app UI Phone nào đang bật (kiểm tra mục Quản lý ứng dụng trên iPhone).";
     }
     [self.collectionView reloadData];
-    CPSLog(@"PICKER", @"Loaded %lu apps (filter=%ld target=%ld)",
-           (unsigned long)list.count, (long)self.filterMode, (long)self.selectedTarget);
+    CPSLog(@"PICKER", @"Loaded %lu apps (filter=%ld target=%ld hidden=%lu)",
+           (unsigned long)list.count, (long)self.filterMode, (long)self.selectedTarget, (unsigned long)hiddenSet.count);
 }
 
 - (void)targetChanged:(UISegmentedControl *)sender {

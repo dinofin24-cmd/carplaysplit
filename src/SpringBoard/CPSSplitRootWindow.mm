@@ -725,6 +725,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.nativeCarPlayBundleIDs = [nativeBundleIDs copy];
     self.appPickerView.nativeCarPlayBundleIDs = self.nativeCarPlayBundleIDs;
     [self.unifiedHomeView reloadAppsWithNativeBundleIDs:nativeBundleIDs];
+    if (self.pickerVisible) {
+        [self.appPickerView reloadInstalledApps];
+    }
 }
 
 - (void)setUnifiedHomeVisible:(BOOL)visible animated:(BOOL)animated {

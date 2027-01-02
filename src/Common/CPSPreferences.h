@@ -101,8 +101,17 @@
 @property (nonatomic, assign) BOOL youtubeIPad2ColEnabled;             // NO (default OFF)
 @property (nonatomic, assign) BOOL speedBubbleEnabled;                 // Alias for hudEnabled
 
+// CarPlay Home & App Picker Manager (Show/Hide + Drag-to-Reorder)
+@property (nonatomic, copy) NSArray<NSString *> *carPlayHiddenBundleIDs;       // Hidden from Unified Home & in-car App Picker
+@property (nonatomic, copy) NSArray<NSString *> *carPlayAppOrderBundleIDs;     // Custom user order (0..7 = Page 1, 8..15 = Page 2...)
+@property (nonatomic, copy) NSArray<NSString *> *cachedNativeCarPlayBundleIDs; // Last native CarPlay bundle IDs reported by CarPlayApp
+
 // Testing & Diagnostics
 @property (nonatomic, assign) BOOL debugOnMainScreen;                  // NO (Desk Simulator)
 @property (nonatomic, copy) NSArray<NSString *> *excludedBundleIDs;    // DRM apps (Netflix/AppleTV+/Disney+)
+
+- (void)saveCarPlayAppVisibilityHidden:(NSArray<NSString *> *)hiddenIDs
+                                 order:(NSArray<NSString *> *)orderedIDs;
+- (void)updateCachedNativeCarPlayBundleIDsSilently:(NSSet<NSString *> *)bundleIDs;
 
 @end

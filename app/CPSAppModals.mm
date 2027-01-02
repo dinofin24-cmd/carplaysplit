@@ -2100,3 +2100,650 @@ static NSString *CPSPresetSlotSummaryText(CPSPresetSlotKind kind, NSString *bund
 }
 
 @end
+
+#pragma mark - 8. Modal: Quản Lý Ứng Dụng Hiển Thị Trên CarPlay (Ẩn/Hiện & Sắp Xếp Trang 1, 2, 3)
+
+@interface CPSCarPlayManagedAppItem : NSObject
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, copy) NSString *displayName;
+@property (nonatomic, strong) UIImage *iconImage;
+@property (nonatomic, assign) BOOL isNativeCarPlay;
+@property (nonatomic, assign) NSInteger defaultRank;
+@end
+
+@implementation CPSCarPlayManagedAppItem
+@end
+
+static NSSet<NSString *> *CPSManagerKnownNativeBundleIDs(void) {
+    static NSSet<NSString *> *sSet = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sSet = [NSSet setWithArray:@[
+            @"com.apple.Maps",
+            @"com.apple.Music",
+            @"com.apple.MobileSMS",
+            @"com.apple.mobilephone",
+            @"com.apple.mobilecal",
+            @"com.apple.CarPlaySettings",
+            @"com.apple.podcasts",
+            @"com.apple.iBooks",
+            @"com.google.Maps",
+            @"com.waze.iphone",
+            @"vn.vietmap.live",
+            @"com.vietmap.live",
+            @"com.spotify.client",
+            @"vn.com.vng.zingmp3",
+            @"vn.com.vng.zalo",
+            @"com.soundcloud.TouchApp",
+            @"com.nhaccuatui.nct"
+        ]];
+    });
+    return sSet;
+}
+
+static NSInteger CPSManagerDefaultPriorityRank(NSString *bid, BOOL isNative) {
+    static NSArray<NSString *> *sOrder = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sOrder = @[
+            @"vn.vietmap.live",
+            @"com.vietmap.live",
+            @"com.google.Maps",
+            @"com.google.ios.youtube",
+            @"com.waze.iphone",
+            @"com.apple.Maps",
+            @"com.apple.mobilephone",
+            @"com.apple.MobileSMS",
+            @"com.apple.Music",
+            @"com.zhiliaoapp.musically",
+            @"com.ss.iphone.ugc.Ame",
+            @"com.apple.mobilesafari",
+            @"vn.com.vng.zalo",
+            @"com.spotify.client",
+            @"vn.com.vng.zingmp3",
+            @"com.apple.mobilecal",
+            @"com.apple.CarPlaySettings"
+        ];
+    });
+    NSUInteger idx = [sOrder indexOfObject:bid];
+    if (idx != NSNotFound) return (NSInteger)idx;
+    return isNative ? 100 : 200;
+}
+
+static UIImage *CPSManagerFallbackIconForBundleID(NSString *bid) {
+    NSString *sym = @"app.fill";
+    UIColor *bg = [UIColor colorWithRed:0.18 green:0.24 blue:0.34 alpha:1.0];
+    if ([bid isEqualToString:@"com.apple.CarPlaySettings"]) {
+        sym = @"gearshape.fill";
+        bg = [UIColor colorWithRed:0.34 green:0.38 blue:0.44 alpha:1.0];
+    } else if ([bid isEqualToString:@"com.apple.mobilephone"]) {
+        sym = @"phone.fill";
+        bg = [UIColor systemGreenColor];
+    } else if ([bid isEqualToString:@"com.apple.MobileSMS"]) {
+        sym = @"message.fill";
+        bg = [UIColor systemGreenColor];
+    } else if ([bid isEqualToString:@"com.apple.Music"]) {
+        sym = @"music.note";
+        bg = [UIColor systemPinkColor];
+    } else if ([bid isEqualToString:@"com.apple.Maps"] || [bid isEqualToString:@"com.google.Maps"]) {
+        sym = @"map.fill";
+        bg = [UIColor systemBlueColor];
+    } else if ([bid isEqualToString:@"com.apple.mobilecal"]) {
+        sym = @"calendar";
+        bg = [UIColor systemRedColor];
+    }
+    CGSize sz = CGSizeMake(36.0, 36.0);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0);
+    UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz.width, sz.height) cornerRadius:8.5];
+    [bg setFill];
+    [bp fill];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightSemibold];
+    UIImage *glyph = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithTintColor:[UIColor whiteColor]
+                                                                                renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (glyph) {
+        CGSize gs = glyph.size;
+        [glyph drawInRect:CGRectMake((sz.width - gs.width) * 0.5, (sz.height - gs.height) * 0.5, gs.width, gs.height)];
+    }
+    UIImage *outImg = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return outImg;
+}
+
+static NSString *CPSManagerFriendlyNameForBundleID(NSString *bid) {
+    if ([bid isEqualToString:@"com.apple.CarPlaySettings"]) return @"Cài đặt CarPlay";
+    if ([bid isEqualToString:@"com.apple.mobilephone"]) return @"Điện thoại";
+    if ([bid isEqualToString:@"com.apple.MobileSMS"]) return @"Tin nhắn";
+    if ([bid isEqualToString:@"com.apple.Music"]) return @"Nhạc";
+    if ([bid isEqualToString:@"com.apple.Maps"]) return @"Bản đồ Apple";
+    if ([bid isEqualToString:@"com.apple.mobilecal"]) return @"Lịch";
+    if ([bid isEqualToString:@"com.apple.mobilesafari"]) return @"Safari";
+    return CPSFriendlyNameForBundleID(bid);
+}
+
+@interface CPSCarPlayAppsManagerModalController ()
+@property (nonatomic, strong) NSMutableArray<CPSCarPlayManagedAppItem *> *visibleApps;
+@property (nonatomic, strong) NSMutableArray<CPSCarPlayManagedAppItem *> *hiddenApps;
+@property (nonatomic, strong) NSArray<CPSCarPlayManagedAppItem *> *filteredSearchApps;
+@property (nonatomic, strong) NSMutableSet<NSString *> *hiddenSet;
+@property (nonatomic, copy) NSString *searchQuery;
+@property (nonatomic, strong) UISearchBar *searchBar;
+@property (nonatomic, strong) UILabel *summaryLabel;
+@end
+
+@implementation CPSCarPlayAppsManagerModalController
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CPSStyleOLEDTable(self);
+    self.title = @"Ứng Dụng Trên CarPlay";
+    self.tableView.rowHeight = 58.0;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+
+    _visibleApps = [NSMutableArray array];
+    _hiddenApps = [NSMutableArray array];
+    _filteredSearchApps = @[];
+    _hiddenSet = [NSMutableSet set];
+    _searchQuery = @"";
+
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Xong"
+                                                                             style:UIBarButtonItemStyleDone
+                                                                            target:self
+                                                                            action:@selector(dismissSelf)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Tùy chọn"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(showQuickOptions)];
+
+    [self setupHeaderControls];
+    [self reloadCatalogFromPreferences];
+    self.tableView.editing = YES;
+}
+
+- (void)setupHeaderControls {
+    CGFloat w = self.view.bounds.size.width > 100.0 ? self.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 102.0)];
+    hdr.backgroundColor = CPSOLEDBlack();
+
+    _searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(8.0, 2.0, w - 16.0, 46.0)];
+    _searchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    _searchBar.barStyle = UIBarStyleBlack;
+    _searchBar.placeholder = @"Tìm tên ứng dụng hoặc Bundle ID...";
+    _searchBar.delegate = self;
+    _searchBar.tintColor = CPSOLEDEmerald();
+    [hdr addSubview:_searchBar];
+
+    _summaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(20.0, 50.0, w - 40.0, 46.0)];
+    _summaryLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _summaryLabel.numberOfLines = 2;
+    _summaryLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _summaryLabel.textColor = CPSOLEDTextMuted();
+    [hdr addSubview:_summaryLabel];
+
+    self.tableView.tableHeaderView = hdr;
+}
+
+- (BOOL)isSearching {
+    return (self.searchQuery.length > 0);
+}
+
+- (void)updateSummaryBanner {
+    NSUInteger visCnt = self.visibleApps.count;
+    NSUInteger hidCnt = self.hiddenApps.count;
+    NSUInteger pages = (visCnt == 0) ? 0 : ((visCnt + 7) / 8);
+    if (visCnt == 0) {
+        self.summaryLabel.text = [NSString stringWithFormat:
+            @"Đang ẩn toàn bộ %lu ứng dụng. Bật ít nhất 1 app để hiện trên CarPlay.",
+            (unsigned long)hidCnt];
+        self.summaryLabel.textColor = [UIColor systemOrangeColor];
+    } else {
+        self.summaryLabel.text = [NSString stringWithFormat:
+            @"Đang hiện %lu app (%lu trang • lưới 2×4) · Đã ẩn %lu\nGạt công tắc để ẩn/hiện • Kéo ☰ để xếp vị trí Trang 1, 2, 3.",
+            (unsigned long)visCnt, (unsigned long)pages, (unsigned long)hidCnt];
+        self.summaryLabel.textColor = CPSOLEDTextMuted();
+    }
+}
+
+- (void)reloadCatalogFromPreferences {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    [prefs reload];
+
+    NSSet<NSString *> *excludedSet = [NSSet setWithArray:prefs.excludedBundleIDs ?: @[]];
+    self.hiddenSet = [NSMutableSet setWithArray:prefs.carPlayHiddenBundleIDs ?: @[]];
+    NSArray<NSString *> *savedOrder = prefs.carPlayAppOrderBundleIDs ?: @[];
+    NSMutableDictionary<NSString *, NSNumber *> *orderMap = [NSMutableDictionary dictionaryWithCapacity:savedOrder.count];
+    for (NSUInteger i = 0; i < savedOrder.count; i++) {
+        orderMap[savedOrder[i]] = @(i);
+    }
+
+    NSMutableSet<NSString *> *nativeSet = [NSMutableSet setWithSet:CPSManagerKnownNativeBundleIDs()];
+    if (prefs.cachedNativeCarPlayBundleIDs.count > 0) {
+        [nativeSet addObjectsFromArray:prefs.cachedNativeCarPlayBundleIDs];
+    }
+
+    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = CPSSafeInvoke(wsCls, @"defaultWorkspace");
+    NSArray *proxies = CPSSafeInvoke(ws, @"allInstalledApplications");
+
+    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+    BOOL hasIconSel = [[UIImage class] respondsToSelector:iconSel];
+    CGFloat scale = [UIScreen mainScreen].scale;
+
+    NSMutableDictionary<NSString *, CPSCarPlayManagedAppItem *> *byBundle = [NSMutableDictionary dictionary];
+
+    for (id p in proxies) {
+        NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
+        if (!bid.length || [excludedSet containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
+        if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
+        NSArray *tags = CPSSafeInvoke(p, @"appTags");
+        if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
+
+        BOOL isNative = [nativeSet containsObject:bid];
+        BOOL isAppleStock = [bid hasPrefix:@"com.apple."];
+        BOOL allowApple = (isNative ||
+                           [bid isEqualToString:@"com.apple.Maps"] ||
+                           [bid isEqualToString:@"com.apple.mobilesafari"] ||
+                           [bid isEqualToString:@"com.apple.Music"] ||
+                           [bid isEqualToString:@"com.apple.MobileSMS"] ||
+                           [bid isEqualToString:@"com.apple.mobilephone"] ||
+                           [bid isEqualToString:@"com.apple.mobilecal"]);
+        if (isAppleStock && !allowApple) continue;
+
+        NSString *name = CPSSafeInvoke(p, @"localizedName");
+        if (!name.length) name = CPSManagerFriendlyNameForBundleID(bid);
+
+        UIImage *icon = nil;
+        if (hasIconSel) {
+            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, bid, 0, scale);
+        }
+        if (!icon) icon = CPSManagerFallbackIconForBundleID(bid);
+
+        CPSCarPlayManagedAppItem *item = [[CPSCarPlayManagedAppItem alloc] init];
+        item.bundleID = bid;
+        item.displayName = name;
+        item.iconImage = icon;
+        item.isNativeCarPlay = isNative;
+        item.defaultRank = CPSManagerDefaultPriorityRank(bid, isNative);
+        byBundle[bid] = item;
+    }
+
+    // Include virtual CarPlay-only stock apps cached from real CarPlayApp sessions (e.g. CarPlay Settings)
+    NSMutableSet<NSString *> *extraNative = [NSMutableSet setWithArray:prefs.cachedNativeCarPlayBundleIDs ?: @[]];
+    [extraNative addObject:@"com.apple.CarPlaySettings"];
+    for (NSString *nbid in extraNative) {
+        if (!nbid.length || byBundle[nbid] || [excludedSet containsObject:nbid] || [nbid isEqualToString:@"com.carplaysplit.app"]) continue;
+        UIImage *icon = nil;
+        if (hasIconSel) {
+            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, nbid, 0, scale);
+        }
+        if (!icon) icon = CPSManagerFallbackIconForBundleID(nbid);
+        CPSCarPlayManagedAppItem *item = [[CPSCarPlayManagedAppItem alloc] init];
+        item.bundleID = nbid;
+        item.displayName = CPSManagerFriendlyNameForBundleID(nbid);
+        item.iconImage = icon;
+        item.isNativeCarPlay = YES;
+        item.defaultRank = CPSManagerDefaultPriorityRank(nbid, YES);
+        byBundle[nbid] = item;
+    }
+
+    NSMutableArray<CPSCarPlayManagedAppItem *> *vis = [NSMutableArray array];
+    NSMutableArray<CPSCarPlayManagedAppItem *> *hid = [NSMutableArray array];
+    for (CPSCarPlayManagedAppItem *item in [byBundle allValues]) {
+        if ([self.hiddenSet containsObject:item.bundleID]) {
+            [hid addObject:item];
+        } else {
+            [vis addObject:item];
+        }
+    }
+
+    [vis sortUsingComparator:^NSComparisonResult(CPSCarPlayManagedAppItem *a, CPSCarPlayManagedAppItem *b) {
+        NSNumber *oa = orderMap[a.bundleID];
+        NSNumber *ob = orderMap[b.bundleID];
+        if (oa && ob && oa.unsignedIntegerValue != ob.unsignedIntegerValue) {
+            return (oa.unsignedIntegerValue < ob.unsignedIntegerValue) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (oa && !ob) return NSOrderedAscending;
+        if (!oa && ob) return NSOrderedDescending;
+        if (a.defaultRank != b.defaultRank) {
+            return (a.defaultRank < b.defaultRank) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a.displayName localizedCaseInsensitiveCompare:b.displayName];
+    }];
+
+    [hid sortUsingComparator:^NSComparisonResult(CPSCarPlayManagedAppItem *a, CPSCarPlayManagedAppItem *b) {
+        if (a.defaultRank != b.defaultRank) {
+            return (a.defaultRank < b.defaultRank) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a.displayName localizedCaseInsensitiveCompare:b.displayName];
+    }];
+
+    self.visibleApps = vis;
+    self.hiddenApps = hid;
+    [self rebuildSearchResults];
+    [self updateSummaryBanner];
+    [self.tableView reloadData];
+}
+
+- (void)rebuildSearchResults {
+    if (!self.searchQuery.length) {
+        self.filteredSearchApps = @[];
+        return;
+    }
+    NSString *q = self.searchQuery.lowercaseString;
+    NSMutableArray<CPSCarPlayManagedAppItem *> *matches = [NSMutableArray array];
+    for (CPSCarPlayManagedAppItem *item in self.visibleApps) {
+        if ([item.displayName.lowercaseString containsString:q] || [item.bundleID.lowercaseString containsString:q]) {
+            [matches addObject:item];
+        }
+    }
+    for (CPSCarPlayManagedAppItem *item in self.hiddenApps) {
+        if ([item.displayName.lowercaseString containsString:q] || [item.bundleID.lowercaseString containsString:q]) {
+            [matches addObject:item];
+        }
+    }
+    self.filteredSearchApps = matches;
+}
+
+- (void)persistCurrentState {
+    NSMutableArray<NSString *> *orderedVis = [NSMutableArray arrayWithCapacity:self.visibleApps.count];
+    for (CPSCarPlayManagedAppItem *item in self.visibleApps) {
+        [orderedVis addObject:item.bundleID];
+    }
+    NSArray<NSString *> *hiddenList = [[self.hiddenSet allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    [[CPSPreferences sharedInstance] saveCarPlayAppVisibilityHidden:hiddenList order:orderedVis];
+    CPSPostInternalPrefsChanged();
+    [self updateSummaryBanner];
+}
+
+- (void)dismissSelf {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)showQuickOptions {
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Tùy chọn nhanh danh sách App"
+                                                                message:@"Thay đổi có hiệu lực ngay trên Màn hình chính & bảng Đổi app CarPlay."
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hiện tất cả ứng dụng" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        CPSCarPlayAppsManagerModalController *ss = weakSelf;
+        if (!ss) return;
+        [ss.hiddenSet removeAllObjects];
+        [ss.visibleApps addObjectsFromArray:ss.hiddenApps];
+        [ss.hiddenApps removeAllObjects];
+        [ss persistCurrentState];
+        [ss rebuildSearchResults];
+        [ss.tableView reloadData];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Chỉ giữ app CarPlay gốc" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        CPSCarPlayAppsManagerModalController *ss = weakSelf;
+        if (!ss) return;
+        NSMutableArray<CPSCarPlayManagedAppItem *> *all = [NSMutableArray arrayWithArray:ss.visibleApps];
+        [all addObjectsFromArray:ss.hiddenApps];
+        [ss.visibleApps removeAllObjects];
+        [ss.hiddenApps removeAllObjects];
+        [ss.hiddenSet removeAllObjects];
+        for (CPSCarPlayManagedAppItem *it in all) {
+            if (it.isNativeCarPlay) {
+                [ss.visibleApps addObject:it];
+            } else {
+                [ss.hiddenApps addObject:it];
+                [ss.hiddenSet addObject:it.bundleID];
+            }
+        }
+        [ss persistCurrentState];
+        [ss rebuildSearchResults];
+        [ss.tableView reloadData];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Chỉ giữ 8 app đầu tiên (gọn 1 trang)" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        CPSCarPlayAppsManagerModalController *ss = weakSelf;
+        if (!ss) return;
+        while (ss.visibleApps.count > 8) {
+            CPSCarPlayManagedAppItem *it = [ss.visibleApps lastObject];
+            [ss.visibleApps removeLastObject];
+            [ss.hiddenSet addObject:it.bundleID];
+            [ss.hiddenApps insertObject:it atIndex:0];
+        }
+        [ss persistCurrentState];
+        [ss rebuildSearchResults];
+        [ss.tableView reloadData];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Ẩn tất cả (tự chọn lại)" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        CPSCarPlayAppsManagerModalController *ss = weakSelf;
+        if (!ss) return;
+        for (CPSCarPlayManagedAppItem *it in ss.visibleApps) {
+            [ss.hiddenSet addObject:it.bundleID];
+            [ss.hiddenApps addObject:it];
+        }
+        [ss.visibleApps removeAllObjects];
+        [ss.hiddenApps sortUsingComparator:^NSComparisonResult(CPSCarPlayManagedAppItem *a1, CPSCarPlayManagedAppItem *b1) {
+            if (a1.defaultRank != b1.defaultRank) return (a1.defaultRank < b1.defaultRank) ? NSOrderedAscending : NSOrderedDescending;
+            return [a1.displayName localizedCaseInsensitiveCompare:b1.displayName];
+        }];
+        [ss persistCurrentState];
+        [ss rebuildSearchResults];
+        [ss.tableView reloadData];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Khôi phục thứ tự & hiển thị mặc định" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        CPSCarPlayAppsManagerModalController *ss = weakSelf;
+        if (!ss) return;
+        [[CPSPreferences sharedInstance] saveCarPlayAppVisibilityHidden:@[] order:@[]];
+        CPSPostInternalPrefsChanged();
+        [ss reloadCatalogFromPreferences];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+#pragma mark - UISearchBarDelegate
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    self.searchQuery = [searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    BOOL searching = [self isSearching];
+    if (self.tableView.editing == searching) {
+        [self.tableView setEditing:!searching animated:NO];
+    }
+    [self rebuildSearchResults];
+    [self.tableView reloadData];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+#pragma mark - UITableViewDataSource & Reorder
+
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView {
+    return [self isSearching] ? 1 : 2;
+}
+
+- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if ([self isSearching]) {
+        return (NSInteger)self.filteredSearchApps.count;
+    }
+    return (section == 0) ? (NSInteger)self.visibleApps.count : (NSInteger)self.hiddenApps.count;
+}
+
+- (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if ([self isSearching]) {
+        return [NSString stringWithFormat:@"Kết quả tìm kiếm (%lu)", (unsigned long)self.filteredSearchApps.count];
+    }
+    if (section == 0) {
+        NSUInteger pages = (self.visibleApps.count == 0) ? 0 : ((self.visibleApps.count + 7) / 8);
+        return [NSString stringWithFormat:@"ĐANG HIỂN THỊ TRÊN CARPLAY (%lu APP • %lu TRANG) — KÉO ☰ ĐỂ XẾP",
+                (unsigned long)self.visibleApps.count, (unsigned long)pages];
+    }
+    return [NSString stringWithFormat:@"ĐÃ ẨN KHỎI MÀN HÌNH CHÍNH & ĐỔI APP (%lu)", (unsigned long)self.hiddenApps.count];
+}
+
+- (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (![self isSearching] && section == 0) {
+        return @"8 ứng dụng đầu tiên (Ô 1 → Ô 8) xuất hiện ngay tại Trang 1 khi cắm CarPlay vào ô tô. Thứ tự này cũng được áp dụng trong bảng chọn Đổi app.";
+    }
+    return nil;
+}
+
+- (BOOL)tableView:(__unused UITableView *)tableView canEditRowAtIndexPath:(__unused NSIndexPath *)indexPath {
+    return ![self isSearching];
+}
+
+- (UITableViewCellEditingStyle)tableView:(__unused UITableView *)tableView editingStyleForRowAtIndexPath:(__unused NSIndexPath *)indexPath {
+    return UITableViewCellEditingStyleNone;
+}
+
+- (BOOL)tableView:(__unused UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(__unused NSIndexPath *)indexPath {
+    return NO;
+}
+
+- (BOOL)tableView:(__unused UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath {
+    return (![self isSearching] && indexPath.section == 0);
+}
+
+- (NSIndexPath *)tableView:(__unused UITableView *)tableView
+targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath
+       toProposedIndexPath:(NSIndexPath *)proposedDestinationIndexPath {
+    if (proposedDestinationIndexPath.section != 0) {
+        NSInteger lastRow = MAX((NSInteger)0, (NSInteger)self.visibleApps.count - 1);
+        return [NSIndexPath indexPathForRow:lastRow inSection:0];
+    }
+    return proposedDestinationIndexPath;
+}
+
+- (void)tableView:(__unused UITableView *)tableView
+moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
+      toIndexPath:(NSIndexPath *)destinationIndexPath {
+    if (sourceIndexPath.section != 0 || destinationIndexPath.section != 0) return;
+    if (sourceIndexPath.row == destinationIndexPath.row) return;
+    if (sourceIndexPath.row >= (NSInteger)self.visibleApps.count || destinationIndexPath.row >= (NSInteger)self.visibleApps.count) return;
+
+    CPSCarPlayManagedAppItem *moved = self.visibleApps[(NSUInteger)sourceIndexPath.row];
+    [self.visibleApps removeObjectAtIndex:(NSUInteger)sourceIndexPath.row];
+    [self.visibleApps insertObject:moved atIndex:(NSUInteger)destinationIndexPath.row];
+
+    [self persistCurrentState];
+    // Refresh live "Trang X · Ô Y" subtitles smoothly after drop completes
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+    });
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"CPManagedAppCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"CPManagedAppCell"];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.imageView.layer.cornerRadius = 8.0;
+        cell.imageView.clipsToBounds = YES;
+    }
+
+    CPSCarPlayManagedAppItem *item = nil;
+    BOOL isVisible = YES;
+    NSInteger visIdx = NSNotFound;
+
+    if ([self isSearching]) {
+        item = self.filteredSearchApps[(NSUInteger)indexPath.row];
+        isVisible = ![self.hiddenSet containsObject:item.bundleID];
+        if (isVisible) {
+            NSUInteger idx = [self.visibleApps indexOfObject:item];
+            visIdx = (idx == NSNotFound) ? NSNotFound : (NSInteger)idx;
+        }
+    } else if (indexPath.section == 0) {
+        item = self.visibleApps[(NSUInteger)indexPath.row];
+        isVisible = YES;
+        visIdx = indexPath.row;
+    } else {
+        item = self.hiddenApps[(NSUInteger)indexPath.row];
+        isVisible = NO;
+    }
+
+    cell.textLabel.text = item.displayName;
+    cell.textLabel.textColor = isVisible ? CPSOLEDTextPrimary() : CPSOLEDTextMuted();
+    cell.textLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+
+    NSString *kindTag = item.isNativeCarPlay ? @"CarPlay gốc" : @"UI Phone";
+    if (isVisible && visIdx != NSNotFound) {
+        NSInteger page = (visIdx / 8) + 1;
+        NSInteger slot = (visIdx % 8) + 1;
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"Trang %ld · Ô %ld  •  %@", (long)page, (long)slot, kindTag];
+        cell.detailTextLabel.textColor = (page == 1)
+            ? (item.isNativeCarPlay ? CPSOLEDEmerald() : CPSOLEDSkyBlue())
+            : CPSOLEDTextMuted();
+    } else {
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"Đã ẩn  •  %@", kindTag];
+        cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.46 alpha:1.0];
+    }
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+
+    cell.imageView.image = item.iconImage ?: CPSManagerFallbackIconForBundleID(item.bundleID);
+    cell.imageView.alpha = isVisible ? 1.0 : 0.45;
+    cell.showsReorderControl = (![self isSearching] && indexPath.section == 0);
+
+    UISwitch *sw = [cell.editingAccessoryView isKindOfClass:[UISwitch class]]
+        ? (UISwitch *)cell.editingAccessoryView
+        : ([cell.accessoryView isKindOfClass:[UISwitch class]] ? (UISwitch *)cell.accessoryView : [[UISwitch alloc] initWithFrame:CGRectZero]);
+    sw.onTintColor = CPSOLEDEmerald();
+    sw.on = isVisible;
+    sw.accessibilityIdentifier = item.bundleID;
+    [sw removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
+    [sw addTarget:self action:@selector(handleVisibilitySwitch:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = sw;
+    cell.editingAccessoryView = sw;
+
+    return cell;
+}
+
+- (void)handleVisibilitySwitch:(UISwitch *)sw {
+    NSString *bid = sw.accessibilityIdentifier;
+    if (!bid.length) return;
+
+    if (sw.isOn) {
+        [self.hiddenSet removeObject:bid];
+        CPSCarPlayManagedAppItem *found = nil;
+        for (NSUInteger i = 0; i < self.hiddenApps.count; i++) {
+            if ([self.hiddenApps[i].bundleID isEqualToString:bid]) {
+                found = self.hiddenApps[i];
+                [self.hiddenApps removeObjectAtIndex:i];
+                break;
+            }
+        }
+        if (found) {
+            [self.visibleApps addObject:found];
+        }
+    } else {
+        [self.hiddenSet addObject:bid];
+        CPSCarPlayManagedAppItem *found = nil;
+        for (NSUInteger i = 0; i < self.visibleApps.count; i++) {
+            if ([self.visibleApps[i].bundleID isEqualToString:bid]) {
+                found = self.visibleApps[i];
+                [self.visibleApps removeObjectAtIndex:i];
+                break;
+            }
+        }
+        if (found) {
+            [self.hiddenApps insertObject:found atIndex:0];
+        }
+    }
+
+    [self persistCurrentState];
+    if ([self isSearching]) {
+        [self rebuildSearchResults];
+    }
+    [self.tableView reloadData];
+}
+
+@end

@@ -80,6 +80,7 @@
         [[CPSPreferences sharedInstance] reload];
         [weakSelf handleCarPlayConnectionChanged];
         [weakSelf.rootWindow reloadDockAndHUDFromPreferences];
+        [weakSelf.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:weakSelf.nativeCarPlayBundleIDs];
         [weakSelf syncAllClientStates];
     });
     // EXCLUSIVELY this button notification has permission to open the CarPlay Simulator
@@ -1524,6 +1525,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 - (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs {
     if (!bundleIDs.count) return;
     self.nativeCarPlayBundleIDs = [bundleIDs copy];
+    [[CPSPreferences sharedInstance] updateCachedNativeCarPlayBundleIDsSilently:bundleIDs];
     if (self.rootWindow) {
         [self.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:self.nativeCarPlayBundleIDs];
     }

@@ -23,6 +23,9 @@
 @interface CPSPerAppScaleModalController : UITableViewController <UISearchBarDelegate>
 @end
 
+@interface CPSCarPlayAppsManagerModalController : UITableViewController <UISearchBarDelegate>
+@end
+
 // Tab 2 Modals
 @interface CPSHUDSignsController : UITableViewController
 @end

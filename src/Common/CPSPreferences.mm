@@ -258,12 +258,31 @@
     _speedBubbleEnabled = YES;
 
     _debugOnMainScreen = NO;
+    _carPlayHiddenBundleIDs = @[];
+    _carPlayAppOrderBundleIDs = @[];
+    _cachedNativeCarPlayBundleIDs = @[];
     _excludedBundleIDs = @[
         @"com.netflix.Netflix",
         @"com.hulu.plus",
         @"com.amazon.aiv.AIVApp",
         @"com.disney.disneyplus"
     ];
+}
+
+static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
+    if (![raw isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray<NSString *> *clean = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in (NSArray *)raw) {
+        if ([item isKindOfClass:[NSString class]]) {
+            NSString *s = (NSString *)item;
+            if (s.length > 0 && ![seen containsObject:s]) {
+                [seen addObject:s];
+                [clean addObject:s];
+            }
+        }
+    }
+    return [clean copy];
 }
 
 - (void)reload {
@@ -372,6 +391,22 @@
 
         if (d[@"youtubeIPad2ColEnabled"] != nil) _youtubeIPad2ColEnabled = [d[@"youtubeIPad2ColEnabled"] boolValue];
 
+        if (d[@"carPlayHiddenBundleIDs"] != nil) {
+            _carPlayHiddenBundleIDs = CPSSanitizeUniqueStringArray(d[@"carPlayHiddenBundleIDs"]);
+        } else {
+            _carPlayHiddenBundleIDs = @[];
+        }
+        if (d[@"carPlayAppOrderBundleIDs"] != nil) {
+            _carPlayAppOrderBundleIDs = CPSSanitizeUniqueStringArray(d[@"carPlayAppOrderBundleIDs"]);
+        } else {
+            _carPlayAppOrderBundleIDs = @[];
+        }
+        if (d[@"cachedNativeCarPlayBundleIDs"] != nil) {
+            _cachedNativeCarPlayBundleIDs = CPSSanitizeUniqueStringArray(d[@"cachedNativeCarPlayBundleIDs"]);
+        } else {
+            _cachedNativeCarPlayBundleIDs = @[];
+        }
+
         if (d[@"debugOnMainScreen"] != nil) _debugOnMainScreen = [d[@"debugOnMainScreen"] boolValue];
         if ([d[@"excludedBundleIDs"] isKindOfClass:[NSArray class]]) _excludedBundleIDs = d[@"excludedBundleIDs"];
     }
@@ -424,9 +459,37 @@
             @"hudOverspeedFlashEnabled": @(self.hudOverspeedFlashEnabled),
             @"youtubeIPad2ColEnabled": @(self.youtubeIPad2ColEnabled),
             @"speedBubbleEnabled": @(self.hudEnabled),
+            @"carPlayHiddenBundleIDs": self.carPlayHiddenBundleIDs ?: @[],
+            @"carPlayAppOrderBundleIDs": self.carPlayAppOrderBundleIDs ?: @[],
+            @"cachedNativeCarPlayBundleIDs": self.cachedNativeCarPlayBundleIDs ?: @[],
             @"debugOnMainScreen": @(self.debugOnMainScreen),
             @"excludedBundleIDs": self.excludedBundleIDs ?: @[]
         };
+    }
+}
+
+- (void)saveCarPlayAppVisibilityHidden:(NSArray<NSString *> *)hiddenIDs
+                                 order:(NSArray<NSString *> *)orderedIDs {
+    @synchronized (self) {
+        self.carPlayHiddenBundleIDs = CPSSanitizeUniqueStringArray(hiddenIDs);
+        self.carPlayAppOrderBundleIDs = CPSSanitizeUniqueStringArray(orderedIDs);
+    }
+    [self save];
+}
+
+- (void)updateCachedNativeCarPlayBundleIDsSilently:(NSSet<NSString *> *)bundleIDs {
+    if (!bundleIDs.count) return;
+    NSArray<NSString *> *sortedNew = [[bundleIDs allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    @synchronized (self) {
+        NSArray<NSString *> *curSorted = [(self.cachedNativeCarPlayBundleIDs ?: @[]) sortedArrayUsingSelector:@selector(compare:)];
+        if ([curSorted isEqualToArray:sortedNew]) return;
+        self.cachedNativeCarPlayBundleIDs = sortedNew;
+        NSString *dir = [kCPSPreferencesPath stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        [[self dictionaryRepresentation] writeToFile:kCPSPreferencesPath atomically:YES];
     }
 }
 

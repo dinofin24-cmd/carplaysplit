@@ -311,12 +311,22 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 }
 
 - (void)reloadAppsWithNativeBundleIDs:(NSSet<NSString *> *)nativeBundleIDs {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSMutableSet<NSString *> *nativeSet = [NSMutableSet setWithSet:CPSDefaultKnownNativeCarPlayBundleIDs()];
     if (nativeBundleIDs.count > 0) {
         [nativeSet unionSet:nativeBundleIDs];
+    } else if (prefs.cachedNativeCarPlayBundleIDs.count > 0) {
+        [nativeSet addObjectsFromArray:prefs.cachedNativeCarPlayBundleIDs];
     }
 
-    NSArray<NSString *> *excluded = [CPSPreferences sharedInstance].excludedBundleIDs ?: @[];
+    NSSet<NSString *> *excludedSet = [NSSet setWithArray:prefs.excludedBundleIDs ?: @[]];
+    NSSet<NSString *> *hiddenSet = [NSSet setWithArray:prefs.carPlayHiddenBundleIDs ?: @[]];
+    NSArray<NSString *> *savedOrder = prefs.carPlayAppOrderBundleIDs ?: @[];
+    NSMutableDictionary<NSString *, NSNumber *> *orderMap = [NSMutableDictionary dictionaryWithCapacity:savedOrder.count];
+    for (NSUInteger i = 0; i < savedOrder.count; i++) {
+        orderMap[savedOrder[i]] = @(i);
+    }
+
     Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
     id ws = CPSSafeInvoke(wsCls, @"defaultWorkspace");
     NSArray *proxies = CPSSafeInvoke(ws, @"allInstalledApplications");
@@ -329,7 +339,7 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 
     for (id p in proxies) {
         NSString *bid = CPSSafeInvoke(p, @"applicationIdentifier");
-        if (!bid.length || [excluded containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
+        if (!bid.length || [excludedSet containsObject:bid] || [hiddenSet containsObject:bid] || [bid isEqualToString:@"com.carplaysplit.app"]) continue;
         if (CPSSafeInvokeBool(p, @"isPlaceholder", NO) || CPSSafeInvokeBool(p, @"isLaunchProhibited", NO)) continue;
         NSArray *tags = CPSSafeInvoke(p, @"appTags");
         if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
@@ -365,7 +375,7 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 
     // Include any native CarPlay-only stock apps reported by CarPlayApp (e.g. com.apple.CarPlaySettings) not in LS proxies
     for (NSString *nbid in nativeBundleIDs) {
-        if (!nbid.length || byBundle[nbid] || [excluded containsObject:nbid]) continue;
+        if (!nbid.length || byBundle[nbid] || [excludedSet containsObject:nbid] || [hiddenSet containsObject:nbid]) continue;
         UIImage *icon = nil;
         if (hasIconSel) {
             icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, nbid, 2, scale);
@@ -382,6 +392,13 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 
     NSMutableArray<CPSHomeAppEntry *> *sorted = [[byBundle allValues] mutableCopy];
     [sorted sortUsingComparator:^NSComparisonResult(CPSHomeAppEntry *a, CPSHomeAppEntry *b) {
+        NSNumber *oa = orderMap[a.bundleID];
+        NSNumber *ob = orderMap[b.bundleID];
+        if (oa && ob && oa.unsignedIntegerValue != ob.unsignedIntegerValue) {
+            return (oa.unsignedIntegerValue < ob.unsignedIntegerValue) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (oa && !ob) return NSOrderedAscending;
+        if (!oa && ob) return NSOrderedDescending;
         if (a.priorityRank != b.priorityRank) {
             return (a.priorityRank < b.priorityRank) ? NSOrderedAscending : NSOrderedDescending;
         }
@@ -390,8 +407,8 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
 
     self.entries = sorted;
     [self rebuildPages];
-    CPSLog(@"HOME", @"Unified Home loaded %lu apps (%lu pages, 2x4 grid)",
-           (unsigned long)sorted.count, (unsigned long)self.pageViews.count);
+    CPSLog(@"HOME", @"Unified Home loaded %lu apps (%lu pages, 2x4 grid, hidden=%lu)",
+           (unsigned long)sorted.count, (unsigned long)self.pageViews.count, (unsigned long)hiddenSet.count);
 }
 
 - (void)rebuildPages {
@@ -407,18 +424,30 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
         UIView *pageView = [[UIView alloc] initWithFrame:CGRectZero];
         pageView.backgroundColor = [UIColor clearColor];
 
-        NSUInteger start = p * kCPSHomePerPage;
-        NSUInteger end = MIN(count, start + kCPSHomePerPage);
-        for (NSUInteger idx = start; idx < end; idx++) {
-            CPSHomeAppEntry *entry = self.entries[idx];
-            CPSHomeAppTileControl *tile = [[CPSHomeAppTileControl alloc] initWithEntry:entry];
-            tile.tag = (NSInteger)(idx - start); // 0..7 slot index within page
-            [tile addTarget:self action:@selector(handleTileTap:) forControlEvents:UIControlEventTouchUpInside];
+        if (count == 0) {
+            UILabel *emptyLbl = [[UILabel alloc] initWithFrame:CGRectInset(pageView.bounds, 24.0, 16.0)];
+            emptyLbl.tag = 999;
+            emptyLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            emptyLbl.numberOfLines = 0;
+            emptyLbl.textAlignment = NSTextAlignmentCenter;
+            emptyLbl.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+            emptyLbl.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+            emptyLbl.text = @"Bạn đang ẩn tất cả ứng dụng.\nMở CarPlaySplit trên iPhone → Màn hình → Quản lý ứng dụng trên CarPlay để bật lại.";
+            [pageView addSubview:emptyLbl];
+        } else {
+            NSUInteger start = p * kCPSHomePerPage;
+            NSUInteger end = MIN(count, start + kCPSHomePerPage);
+            for (NSUInteger idx = start; idx < end; idx++) {
+                CPSHomeAppEntry *entry = self.entries[idx];
+                CPSHomeAppTileControl *tile = [[CPSHomeAppTileControl alloc] initWithEntry:entry];
+                tile.tag = (NSInteger)(idx - start); // 0..7 slot index within page
+                [tile addTarget:self action:@selector(handleTileTap:) forControlEvents:UIControlEventTouchUpInside];
 
-            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleTileLongPress:)];
-            lp.minimumPressDuration = 0.42;
-            [tile addGestureRecognizer:lp];
-            [pageView addSubview:tile];
+                UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleTileLongPress:)];
+                lp.minimumPressDuration = 0.42;
+                [tile addGestureRecognizer:lp];
+                [pageView addSubview:tile];
+            }
         }
 
         [self.pagerScrollView addSubview:pageView];
@@ -466,6 +495,10 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
         UIView *pv = self.pageViews[p];
         pv.frame = CGRectMake(pagerF.size.width * (CGFloat)p, 0.0, pagerF.size.width, pagerF.size.height);
         for (UIView *sub in pv.subviews) {
+            if (sub.tag == 999) {
+                sub.frame = CGRectInset(pv.bounds, 24.0, 16.0);
+                continue;
+            }
             NSInteger slot = sub.tag;
             if (slot < 0 || slot >= (NSInteger)kCPSHomePerPage) continue;
             NSInteger row = slot / (NSInteger)kCPSHomeCols;
