@@ -21,12 +21,13 @@ CarPlaySplitSB_FILES = \
 	src/SpringBoard/CPSAppPickerView.mm \
 	src/SpringBoard/CPSUnifiedHomeView.mm \
 	src/SpringBoard/CPSCustomDockView.mm \
+	src/SpringBoard/CPSBentoWidgetCardView.mm \
 	src/SpringBoard/CPSTrafficHUDView.mm \
 	src/SpringBoard/CPSSplitRootWindow.mm \
 	src/SpringBoard/CPSSplitManager.mm \
 	src/SpringBoard/CarPlaySplitSB.x
 CarPlaySplitSB_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Isrc/Common -Isrc/SpringBoard
-CarPlaySplitSB_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore ImageIO
+CarPlaySplitSB_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore ImageIO CoreLocation
 
 CarPlaySplitCarPlay_FILES = \
 	src/Common/CPSLogger.mm \

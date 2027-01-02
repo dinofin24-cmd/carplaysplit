@@ -2,6 +2,7 @@
 #import "CPSAppTheme.h"
 #import "CPSPreferences.h"
 #import "CPSQCVNSignRenderer.h"
+#import "CPSLunarCalendar.h"
 #import "CPSLogger.h"
 #import "CPSRuntimeInspector.h"
 
@@ -1090,6 +1091,1012 @@ static void CPSStyleOLEDTable(UITableViewController *vc) {
 - (void)handleClearLog {
     CPSLogClear();
     [self reloadDisplayedText];
+}
+
+@end
+
+#pragma mark - 8. Modal: Mẫu Yêu Thích (Tối đa 3 mẫu — Bento 3 Ô / Hybrid / Chia đôi)
+
+static NSSet<NSString *> *CPSAppKnownNativeCarPlaySet(void) {
+    static NSSet<NSString *> *sSet = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sSet = [NSSet setWithArray:@[
+            @"vn.vietmap.live", @"com.vietmap.live", @"vn.gofa", @"com.gofa",
+            @"com.google.Maps", @"com.waze.iphone", @"com.apple.Maps",
+            @"com.apple.mobilephone", @"com.apple.MobileSMS", @"com.apple.Music",
+            @"com.apple.mobilecal", @"com.apple.podcasts", @"com.apple.iBooks",
+            @"com.apple.CarPlaySettings", @"com.spotify.client",
+            @"com.google.ios.youtubemusic", @"vn.com.vng.zingmp3",
+            @"vn.com.vng.zalo", @"ph.telegra.Telegraph", @"net.whatsapp.WhatsApp"
+        ]];
+    });
+    return sSet;
+}
+
+static NSString *CPSPresetSlotSummaryText(CPSPresetSlotKind kind, NSString *bundleID) {
+    switch (kind) {
+        case CPSPresetSlotInfoWidget:
+            return @"Thẻ Thông Tin";
+        case CPSPresetSlotMusicWidget:
+            return @"Thẻ Phát Nhạc";
+        case CPSPresetSlotNativeApp:
+            return bundleID.length ? CPSFriendlyNameForBundleID(bundleID) : @"Chưa chọn (CarPlay gốc)";
+        case CPSPresetSlotUIPhoneApp:
+            return bundleID.length ? CPSFriendlyNameForBundleID(bundleID) : @"Để trống";
+    }
+    return @"Để trống";
+}
+
+@interface CPSPresetSlotPickerController : UITableViewController
+- (instancetype)initWithTitle:(NSString *)title
+                   nativeOnly:(BOOL)nativeOnly
+                  currentKind:(CPSPresetSlotKind)currentKind
+              currentBundleID:(NSString *)currentBundleID
+           disallowedBundleID:(NSString *)disallowedBundleID
+                     onSelect:(void (^)(CPSPresetSlotKind kind, NSString *bundleID))onSelect;
+@end
+
+@interface CPSPresetSlotPickerController ()
+@property (nonatomic, assign) BOOL nativeOnly;
+@property (nonatomic, assign) CPSPresetSlotKind currentKind;
+@property (nonatomic, copy) NSString *currentBundleID;
+@property (nonatomic, copy) NSString *disallowedBundleID;
+@property (nonatomic, copy) void (^onSelect)(CPSPresetSlotKind kind, NSString *bundleID);
+@property (nonatomic, strong) NSArray<CPSAppCatalogEntry *> *filteredApps;
+@end
+
+@implementation CPSPresetSlotPickerController
+
+- (instancetype)initWithTitle:(NSString *)title
+                   nativeOnly:(BOOL)nativeOnly
+                  currentKind:(CPSPresetSlotKind)currentKind
+              currentBundleID:(NSString *)currentBundleID
+           disallowedBundleID:(NSString *)disallowedBundleID
+                     onSelect:(void (^)(CPSPresetSlotKind kind, NSString *bundleID))onSelect {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        self.title = title;
+        _nativeOnly = nativeOnly;
+        _currentKind = currentKind;
+        _currentBundleID = [currentBundleID copy] ?: @"";
+        _disallowedBundleID = [disallowedBundleID copy] ?: @"";
+        _onSelect = [onSelect copy];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CPSStyleOLEDTable(self);
+    self.tableView.rowHeight = 52.0;
+
+    NSSet<NSString *> *natSet = CPSAppKnownNativeCarPlaySet();
+    NSArray<CPSAppCatalogEntry *> *all = CPSFetchInstalledAppCatalog();
+    NSMutableArray<CPSAppCatalogEntry *> *res = [NSMutableArray array];
+    for (CPSAppCatalogEntry *e in all) {
+        BOOL isNat = [natSet containsObject:e.bundleID];
+        if (self.nativeOnly && !isNat) continue;
+        if (!self.nativeOnly && isNat) continue;
+        if (self.disallowedBundleID.length &&
+            [e.bundleID.lowercaseString isEqualToString:self.disallowedBundleID.lowercaseString]) {
+            continue;
+        }
+        [res addObject:e];
+    }
+    self.filteredApps = [res copy];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tv {
+    return 2;
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) {
+        return self.nativeOnly ? @"TÙY CHỌN Ô CHÍNH" : @"THẺ TIỆN ÍCH KÍNH SAPPHIRE";
+    }
+    return self.nativeOnly ? @"ỨNG DỤNG CARPLAY GỐC" : @"ỨNG DỤNG UI PHONE";
+}
+
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) {
+        return self.nativeOnly ? 1 : 3;
+    }
+    return (NSInteger)self.filteredApps.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"SlotPickCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"SlotPickCell"];
+        cell.backgroundColor = CPSOLEDCardBg();
+    }
+    cell.textLabel.textColor = CPSOLEDTextPrimary();
+    cell.detailTextLabel.textColor = CPSOLEDTextMuted();
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.5];
+    cell.tintColor = CPSOLEDEmerald();
+    cell.accessoryType = UITableViewCellAccessoryNone;
+
+    if (indexPath.section == 0) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightSemibold];
+        if (self.nativeOnly) {
+            cell.textLabel.text = @"Không mở sẵn (giữ app CarPlay hiện tại)";
+            cell.detailTextLabel.text = @"Chỉ áp dụng khung bố cục, không ép chuyển app bản đồ";
+            cell.imageView.image = [UIImage systemImageNamed:@"car.fill" withConfiguration:cfg];
+            cell.imageView.tintColor = CPSOLEDEmerald();
+            if (!self.currentBundleID.length) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        } else if (indexPath.row == 0) {
+            cell.textLabel.text = @"Thẻ Thông Tin Tổng Hợp";
+            cell.detailTextLabel.text = @"Giờ 24h · Ngày Dương/Âm lịch · Thời tiết · Nhiệt độ iPhone";
+            cell.imageView.image = [UIImage systemImageNamed:@"clock.badge.checkmark.fill" withConfiguration:cfg];
+            cell.imageView.tintColor = [UIColor systemYellowColor];
+            if (self.currentKind == CPSPresetSlotInfoWidget) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"Thẻ Trình Phát Nhạc (Now Playing)";
+            cell.detailTextLabel.text = @"Ảnh bìa · Tên bài hát · Thanh tiến trình · Điều khiển nhạc";
+            cell.imageView.image = [UIImage systemImageNamed:@"music.note.list" withConfiguration:cfg];
+            cell.imageView.tintColor = CPSOLEDSkyBlue();
+            if (self.currentKind == CPSPresetSlotMusicWidget) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        } else {
+            cell.textLabel.text = @"Để trống ô này";
+            cell.detailTextLabel.text = @"Hiện nút + Thêm App khi mở mẫu trên xe";
+            cell.imageView.image = [UIImage systemImageNamed:@"square.dashed" withConfiguration:cfg];
+            cell.imageView.tintColor = CPSOLEDTextMuted();
+            if (self.currentKind == CPSPresetSlotUIPhoneApp && !self.currentBundleID.length) {
+                cell.accessoryType = UITableViewCellAccessoryCheckmark;
+            }
+        }
+        return cell;
+    }
+
+    CPSAppCatalogEntry *e = self.filteredApps[(NSUInteger)indexPath.row];
+    cell.textLabel.text = e.displayName;
+    cell.detailTextLabel.text = e.bundleID;
+    if (e.iconImage) {
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30.0, 30.0)];
+        cell.imageView.image = [r imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 30.0, 30.0) cornerRadius:7.0] addClip];
+            [e.iconImage drawInRect:CGRectMake(0, 0, 30.0, 30.0)];
+        }];
+    } else {
+        cell.imageView.image = [UIImage systemImageNamed:@"app.fill"];
+        cell.imageView.tintColor = CPSOLEDSkyBlue();
+    }
+    CPSPresetSlotKind expectedKind = self.nativeOnly ? CPSPresetSlotNativeApp : CPSPresetSlotUIPhoneApp;
+    if (self.currentKind == expectedKind && [self.currentBundleID isEqualToString:e.bundleID]) {
+        cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tv deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        if (self.nativeOnly) {
+            if (self.onSelect) self.onSelect(CPSPresetSlotNativeApp, @"");
+        } else if (indexPath.row == 0) {
+            if (self.onSelect) self.onSelect(CPSPresetSlotInfoWidget, @"");
+        } else if (indexPath.row == 1) {
+            if (self.onSelect) self.onSelect(CPSPresetSlotMusicWidget, @"");
+        } else {
+            if (self.onSelect) self.onSelect(CPSPresetSlotUIPhoneApp, @"");
+        }
+    } else {
+        CPSAppCatalogEntry *e = self.filteredApps[(NSUInteger)indexPath.row];
+        CPSPresetSlotKind kind = self.nativeOnly ? CPSPresetSlotNativeApp : CPSPresetSlotUIPhoneApp;
+        if (self.onSelect) self.onSelect(kind, e.bundleID);
+    }
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
+// Live interactive 8:3 miniature preview of the user's car display inside Preset Editor
+@interface CPSPresetVisualPreviewView : UIView
+@property (nonatomic, copy) void (^onTapSlot)(NSInteger slotIndex); // 0=Primary, 1=Secondary, 2=Tertiary
+- (void)updateWithPreset:(CPSFavoritePreset *)preset;
+@end
+
+@interface CPSPresetVisualPreviewView ()
+@property (nonatomic, strong) UIView *screenFrame;
+@property (nonatomic, strong) UIButton *slot0Btn;
+@property (nonatomic, strong) UIButton *slot1Btn;
+@property (nonatomic, strong) UIButton *slot2Btn;
+@property (nonatomic, strong) UILabel *captionLabel;
+@property (nonatomic, strong) CPSFavoritePreset *preset;
+@end
+
+@implementation CPSPresetVisualPreviewView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+
+        _screenFrame = [[UIView alloc] initWithFrame:CGRectZero];
+        _screenFrame.backgroundColor = [UIColor blackColor];
+        _screenFrame.layer.cornerRadius = 14.0;
+        _screenFrame.layer.borderWidth = 1.2;
+        _screenFrame.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        _screenFrame.clipsToBounds = YES;
+        [self addSubview:_screenFrame];
+
+        _slot0Btn = [self makeSlotButtonWithTag:0];
+        _slot1Btn = [self makeSlotButtonWithTag:1];
+        _slot2Btn = [self makeSlotButtonWithTag:2];
+        [_screenFrame addSubview:_slot0Btn];
+        [_screenFrame addSubview:_slot1Btn];
+        [_screenFrame addSubview:_slot2Btn];
+
+        _captionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _captionLabel.textAlignment = NSTextAlignmentCenter;
+        _captionLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+        _captionLabel.textColor = CPSOLEDTextMuted();
+        _captionLabel.text = @"Xem trước tỷ lệ 8:3 — Chạm trực tiếp vào từng ô để đổi app / thẻ";
+        [self addSubview:_captionLabel];
+    }
+    return self;
+}
+
+- (UIButton *)makeSlotButtonWithTag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.tag = tag;
+    b.layer.cornerRadius = 9.0;
+    b.layer.borderWidth = 1.1;
+    b.titleLabel.numberOfLines = 3;
+    b.titleLabel.textAlignment = NSTextAlignmentCenter;
+    b.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.72;
+    b.contentEdgeInsets = UIEdgeInsetsMake(4.0, 5.0, 4.0, 5.0);
+    [b addTarget:self action:@selector(handleSlotTap:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)handleSlotTap:(UIButton *)sender {
+    if (self.onTapSlot) self.onTapSlot(sender.tag);
+}
+
+- (void)styleSlotButton:(UIButton *)btn
+                   kind:(CPSPresetSlotKind)kind
+               bundleID:(NSString *)bundleID
+          infoFieldMask:(uint32_t)mask
+               roleHint:(NSString *)roleHint {
+    if (kind == CPSPresetSlotNativeApp) {
+        btn.backgroundColor = [UIColor colorWithRed:0.05 green:0.24 blue:0.20 alpha:0.96];
+        btn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.64 alpha:0.80].CGColor;
+        NSString *name = bundleID.length ? CPSFriendlyNameForBundleID(bundleID) : @"CarPlay gốc";
+        [btn setTitle:[NSString stringWithFormat:@"%@\n%@", roleHint, name] forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    } else if (kind == CPSPresetSlotInfoWidget) {
+        btn.backgroundColor = [UIColor colorWithRed:0.05 green:0.16 blue:0.35 alpha:0.98];
+        btn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.62 blue:1.0 alpha:0.82].CGColor;
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        if (mask & CPSInfoFieldClock24h) [parts addObject:@"14:16"];
+        if (mask & CPSInfoFieldWeather) [parts addObject:@"28°C"];
+        NSString *line1 = parts.count ? [parts componentsJoinedByString:@"  ·  "] : @"Thẻ Thông Tin";
+        NSMutableArray<NSString *> *sub = [NSMutableArray array];
+        if (mask & CPSInfoFieldSolarDate) [sub addObject:@"Dương lịch"];
+        if (mask & CPSInfoFieldLunarDate) {
+            NSString *sol = nil, *lun = nil;
+            CPSFormatCurrentSolarAndLunarVN([NSDate date], &sol, &lun);
+            [sub addObject:[NSString stringWithFormat:@"%@ ÂL", lun ?: @"Âm lịch"]];
+        }
+        if (mask & CPSInfoFieldPhoneThermal) [sub addObject:@"iPhone: Mát"];
+        NSString *line2 = sub.count ? [sub componentsJoinedByString:@" · "] : @"Chạm để đổi";
+        [btn setTitle:[NSString stringWithFormat:@"%@\n%@", line1, line2] forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor colorWithRed:0.96 green:0.98 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    } else if (kind == CPSPresetSlotMusicWidget) {
+        btn.backgroundColor = [UIColor colorWithRed:0.05 green:0.15 blue:0.32 alpha:0.98];
+        btn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.62 blue:1.0 alpha:0.82].CGColor;
+        [btn setTitle:@"♫ Thẻ Phát Nhạc\n⏮  ⏸  ⏭" forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor colorWithRed:0.78 green:0.92 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    } else {
+        btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.12 blue:0.20 alpha:0.96];
+        btn.layer.borderColor = [UIColor colorWithRed:0.35 green:0.68 blue:1.0 alpha:0.55].CGColor;
+        NSString *name = bundleID.length ? CPSFriendlyNameForBundleID(bundleID) : @"+ Chạm chọn app";
+        [btn setTitle:[NSString stringWithFormat:@"%@\n%@", roleHint, name] forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    }
+}
+
+- (void)updateWithPreset:(CPSFavoritePreset *)preset {
+    self.preset = [preset copy];
+    [self.preset sanitizeInPlace];
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat availW = MAX(220.0, w - 32.0);
+    // Exact 8:3 (2.67:1) car screen ratio clamped nicely to header height
+    CGFloat scrW = MIN(availW, 344.0);
+    CGFloat scrH = round(scrW / 2.667);
+    scrH = MIN(MAX(scrH, 108.0), 132.0);
+    self.screenFrame.frame = CGRectMake(round((w - scrW) * 0.5), 10.0, scrW, scrH);
+    self.captionLabel.frame = CGRectMake(16.0, CGRectGetMaxY(self.screenFrame.frame) + 6.0, w - 32.0, 18.0);
+
+    CPSFavoritePreset *p = self.preset;
+    if (!p) return;
+
+    CGFloat pad = 5.0;
+    CGFloat gap = 5.0;
+    CGFloat innerW = scrW - pad * 2.0;
+    CGFloat innerH = scrH - pad * 2.0;
+    CGFloat splitW = round((innerW - gap) * p.splitRatio);
+    CGFloat otherW = MAX(40.0, innerW - gap - splitW);
+
+    CGRect leftR = CGRectMake(pad, pad, splitW, innerH);
+    CGRect rightR = CGRectMake(pad + splitW + gap, pad, otherW, innerH);
+
+    if (p.style == CPSPresetLayoutStyleBento3) {
+        CGRect primaryR = p.primaryOnRight ? rightR : leftR;
+        CGRect stackR = p.primaryOnRight ? leftR : rightR;
+        CGFloat topH = round((stackR.size.height - gap) * p.bentoTopRatio);
+        CGFloat botH = MAX(24.0, stackR.size.height - gap - topH);
+
+        self.slot0Btn.hidden = NO;
+        self.slot1Btn.hidden = NO;
+        self.slot2Btn.hidden = NO;
+        self.slot0Btn.frame = primaryR;
+        self.slot1Btn.frame = CGRectMake(stackR.origin.x, stackR.origin.y, stackR.size.width, topH);
+        self.slot2Btn.frame = CGRectMake(stackR.origin.x, stackR.origin.y + topH + gap, stackR.size.width, botH);
+
+        [self styleSlotButton:self.slot0Btn kind:CPSPresetSlotNativeApp bundleID:p.primaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"Ô Lớn · CarPlay gốc"];
+        [self styleSlotButton:self.slot1Btn kind:p.slotSecondaryKind bundleID:p.secondaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"Ô Trên"];
+        [self styleSlotButton:self.slot2Btn kind:p.slotTertiaryKind bundleID:p.tertiaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"Ô Dưới"];
+    } else if (p.style == CPSPresetLayoutStyleHybrid) {
+        CGRect primaryR = p.primaryOnRight ? rightR : leftR;
+        CGRect secR = p.primaryOnRight ? leftR : rightR;
+        self.slot0Btn.hidden = NO;
+        self.slot1Btn.hidden = NO;
+        self.slot2Btn.hidden = YES;
+        self.slot0Btn.frame = primaryR;
+        self.slot1Btn.frame = secR;
+
+        [self styleSlotButton:self.slot0Btn kind:CPSPresetSlotNativeApp bundleID:p.primaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"CarPlay gốc"];
+        [self styleSlotButton:self.slot1Btn kind:p.slotSecondaryKind bundleID:p.secondaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"UI Phone / Thẻ"];
+    } else {
+        self.slot0Btn.hidden = NO;
+        self.slot1Btn.hidden = NO;
+        self.slot2Btn.hidden = YES;
+        self.slot0Btn.frame = leftR;
+        self.slot1Btn.frame = rightR;
+
+        [self styleSlotButton:self.slot0Btn kind:p.slotPrimaryKind bundleID:p.primaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"Ô Trái"];
+        [self styleSlotButton:self.slot1Btn kind:p.slotSecondaryKind bundleID:p.secondaryBundleID infoFieldMask:p.infoFieldMask roleHint:@"Ô Phải"];
+    }
+}
+
+@end
+
+@interface CPSFavoritePresetEditorController ()
+@property (nonatomic, strong) CPSFavoritePreset *workingPreset;
+@property (nonatomic, assign) NSInteger presetIndex;
+@property (nonatomic, copy) void (^onSave)(CPSFavoritePreset *savedPreset);
+@property (nonatomic, strong) CPSPresetVisualPreviewView *previewHeader;
+@end
+
+@implementation CPSFavoritePresetEditorController
+
+- (instancetype)initWithPreset:(CPSFavoritePreset *)preset
+                   presetIndex:(NSInteger)presetIndex
+                        onSave:(void (^)(CPSFavoritePreset *savedPreset))onSave {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        _workingPreset = preset ? [preset copy] : [CPSFavoritePreset newEmptyPresetWithIndex:(presetIndex + 1)];
+        [_workingPreset sanitizeInPlace];
+        _presetIndex = presetIndex;
+        _onSave = [onSave copy];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CPSStyleOLEDTable(self);
+    self.title = self.workingPreset.name ?: @"Chỉnh sửa Mẫu";
+
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Hủy"
+                                                                             style:UIBarButtonItemStylePlain
+                                                                            target:self
+                                                                            action:@selector(handleCancel)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Lưu mẫu"
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(handleSave)];
+    self.navigationItem.rightBarButtonItem.tintColor = CPSOLEDEmerald();
+
+    CGFloat w = self.view.bounds.size.width > 100.0 ? self.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    _previewHeader = [[CPSPresetVisualPreviewView alloc] initWithFrame:CGRectMake(0, 0, w, 166.0)];
+    __weak typeof(self) weakSelf = self;
+    _previewHeader.onTapSlot = ^(NSInteger slotIdx) {
+        [weakSelf openSlotPickerForSlotIndex:slotIdx];
+    };
+    self.tableView.tableHeaderView = _previewHeader;
+    [self refreshPreviewAndTable];
+}
+
+- (void)refreshPreviewAndTable {
+    [self.workingPreset sanitizeInPlace];
+    self.title = self.workingPreset.name ?: @"Mẫu yêu thích";
+    [self.previewHeader updateWithPreset:self.workingPreset];
+    [self.tableView reloadData];
+}
+
+- (BOOL)presetUsesInfoWidget {
+    CPSFavoritePreset *p = self.workingPreset;
+    if (p.style == CPSPresetLayoutStyleBento3) {
+        return (p.slotSecondaryKind == CPSPresetSlotInfoWidget || p.slotTertiaryKind == CPSPresetSlotInfoWidget);
+    }
+    if (p.style == CPSPresetLayoutStyleHybrid) {
+        return (p.slotSecondaryKind == CPSPresetSlotInfoWidget);
+    }
+    return (p.slotPrimaryKind == CPSPresetSlotInfoWidget || p.slotSecondaryKind == CPSPresetSlotInfoWidget);
+}
+
+- (void)handleCancel {
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)handleSave {
+    [self.workingPreset sanitizeInPlace];
+    if (self.onSave) {
+        self.onSave([self.workingPreset copy]);
+    }
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)openRenameDialog {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đặt tên Mẫu yêu thích"
+                                                                message:@"Tên ngắn sẽ hiện trực tiếp trong nút Bố cục trên xe."
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    __weak typeof(self) weakSelf = self;
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = weakSelf.workingPreset.name;
+        tf.placeholder = @"VD: Đi làm, Đường dài, Bento...";
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Đổi tên" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        NSString *txt = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (txt.length > 0) {
+            weakSelf.workingPreset.name = txt;
+            [weakSelf refreshPreviewAndTable];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)openSlotPickerForSlotIndex:(NSInteger)slotIndex {
+    CPSFavoritePreset *p = self.workingPreset;
+    BOOL nativeOnly = NO;
+    NSString *title = @"Chọn nội dung ô";
+    CPSPresetSlotKind curKind = CPSPresetSlotUIPhoneApp;
+    NSString *curBid = @"";
+    NSString *disallowed = @"";
+
+    if (slotIndex == 0) {
+        nativeOnly = (p.style == CPSPresetLayoutStyleBento3 || p.style == CPSPresetLayoutStyleHybrid);
+        title = nativeOnly ? @"Ô Lớn — App CarPlay gốc" : @"Ô Trái — App / Thẻ";
+        curKind = p.slotPrimaryKind;
+        curBid = p.primaryBundleID;
+        if (!nativeOnly && p.slotSecondaryKind == CPSPresetSlotUIPhoneApp) disallowed = p.secondaryBundleID;
+    } else if (slotIndex == 1) {
+        nativeOnly = NO;
+        title = (p.style == CPSPresetLayoutStyleBento3) ? @"Ô Trên — App / Thẻ" : @"Ô Phải — App / Thẻ";
+        curKind = p.slotSecondaryKind;
+        curBid = p.secondaryBundleID;
+        if (p.style == CPSPresetLayoutStyleBento3 && p.slotTertiaryKind == CPSPresetSlotUIPhoneApp) {
+            disallowed = p.tertiaryBundleID;
+        } else if (p.style == CPSPresetLayoutStyleDual && p.slotPrimaryKind == CPSPresetSlotUIPhoneApp) {
+            disallowed = p.primaryBundleID;
+        }
+    } else {
+        nativeOnly = NO;
+        title = @"Ô Dưới — App / Thẻ";
+        curKind = p.slotTertiaryKind;
+        curBid = p.tertiaryBundleID;
+        if (p.slotSecondaryKind == CPSPresetSlotUIPhoneApp) disallowed = p.secondaryBundleID;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    CPSPresetSlotPickerController *picker = [[CPSPresetSlotPickerController alloc]
+        initWithTitle:title
+           nativeOnly:nativeOnly
+          currentKind:curKind
+      currentBundleID:curBid
+   disallowedBundleID:disallowed
+             onSelect:^(CPSPresetSlotKind kind, NSString *bundleID) {
+        CPSFavoritePresetEditorController *ss = weakSelf;
+        if (!ss) return;
+        if (slotIndex == 0) {
+            ss.workingPreset.slotPrimaryKind = kind;
+            ss.workingPreset.primaryBundleID = bundleID ?: @"";
+        } else if (slotIndex == 1) {
+            ss.workingPreset.slotSecondaryKind = kind;
+            ss.workingPreset.secondaryBundleID = bundleID ?: @"";
+        } else {
+            ss.workingPreset.slotTertiaryKind = kind;
+            ss.workingPreset.tertiaryBundleID = bundleID ?: @"";
+        }
+        [ss refreshPreviewAndTable];
+    }];
+    [self.navigationController pushViewController:picker animated:YES];
+}
+
+#pragma mark - Editor TableView
+
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tv {
+    return [self presetUsesInfoWidget] ? 3 : 2;
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"KIỂU BỐ CỤC & TỶ LỆ";
+    if (section == 1) return @"GÁN ỨNG DỤNG & THẺ VÀO TỪNG Ô";
+    return @"TÙY BIẾN MỤC TRONG THẺ THÔNG TIN";
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 1 && self.workingPreset.style == CPSPresetLayoutStyleBento3) {
+        return @"Trong Bento 3 Ô, Ô Lớn luôn chạy App CarPlay gốc để tối ưu RAM 4GB cho iPhone 11 / 11 Pro Max; 2 ô xếp dọc có thể gắn tự do Thẻ Thông Tin, Thẻ Nhạc hoặc App UI Phone.";
+    }
+    if (section == 2) {
+        return @"Nhiệt độ hiển thị ở đáy thẻ là mức nhiệt hiện tại của iPhone (Mát / Ấm / Nóng). Tắt bớt mục sẽ tự căn lại bố cục thẻ cho gọn đẹp.";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) {
+        return (self.workingPreset.style == CPSPresetLayoutStyleDual) ? 4 : 5;
+    }
+    if (section == 1) {
+        return (self.workingPreset.style == CPSPresetLayoutStyleBento3) ? 3 : 2;
+    }
+    return 5;
+}
+
+- (CGFloat)tableView:(__unused UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0 && (indexPath.row == 1 || indexPath.row == 2 || indexPath.row == 3)) {
+        if (indexPath.row == 1) return 68.0; // Style segmented
+        if (self.workingPreset.style != CPSPresetLayoutStyleDual && indexPath.row == 2) return 64.0; // Side segmented
+        if ((self.workingPreset.style == CPSPresetLayoutStyleDual && indexPath.row == 2) ||
+            (self.workingPreset.style != CPSPresetLayoutStyleDual && indexPath.row == 3)) {
+            return 66.0; // Ratio slider
+        }
+    }
+    return 50.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    CPSFavoritePreset *p = self.workingPreset;
+
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.textLabel.text = @"Tên mẫu";
+            cell.textLabel.textColor = CPSOLEDTextPrimary();
+            cell.detailTextLabel.text = p.name;
+            cell.detailTextLabel.textColor = CPSOLEDEmerald();
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+        if (indexPath.row == 1) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 6.0, tv.bounds.size.width - 64.0, 18.0)];
+            lbl.text = @"Kiểu bố cục";
+            lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            lbl.textColor = CPSOLEDTextMuted();
+            [cell.contentView addSubview:lbl];
+
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Bento 3 Ô", @"Hybrid 2 Ô", @"Chia đôi 2 Ô"]];
+            seg.frame = CGRectMake(16.0, 28.0, MAX(200.0, tv.bounds.size.width - 64.0), 30.0);
+            seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            seg.selectedSegmentTintColor = CPSOLEDEmerald();
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor blackColor], NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold]} forState:UIControlStateSelected];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: CPSOLEDTextPrimary(), NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
+            NSInteger selIdx = (p.style == CPSPresetLayoutStyleBento3) ? 0 : ((p.style == CPSPresetLayoutStyleHybrid) ? 1 : 2);
+            seg.selectedSegmentIndex = selIdx;
+            [seg addTarget:self action:@selector(handleStyleChanged:) forControlEvents:UIControlEventValueChanged];
+            [cell.contentView addSubview:seg];
+            return cell;
+        }
+        BOOL hasPrimarySideRow = (p.style != CPSPresetLayoutStyleDual);
+        if (hasPrimarySideRow && indexPath.row == 2) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 6.0, tv.bounds.size.width - 64.0, 18.0)];
+            lbl.text = @"Vị trí ô CarPlay gốc";
+            lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            lbl.textColor = CPSOLEDTextMuted();
+            [cell.contentView addSubview:lbl];
+
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Bên Trái", @"Bên Phải"]];
+            seg.frame = CGRectMake(16.0, 26.0, MAX(200.0, tv.bounds.size.width - 64.0), 28.0);
+            seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            seg.selectedSegmentTintColor = CPSOLEDSkyBlue();
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor blackColor], NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold]} forState:UIControlStateSelected];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: CPSOLEDTextPrimary(), NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
+            seg.selectedSegmentIndex = p.primaryOnRight ? 1 : 0;
+            [seg addTarget:self action:@selector(handlePrimarySideChanged:) forControlEvents:UIControlEventValueChanged];
+            [cell.contentView addSubview:seg];
+            return cell;
+        }
+
+        NSInteger ratioRowIdx = hasPrimarySideRow ? 3 : 2;
+        if (indexPath.row == ratioRowIdx) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            NSInteger pct = (NSInteger)llround(p.splitRatio * 100.0);
+            UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 6.0, tv.bounds.size.width - 64.0, 18.0)];
+            lbl.tag = 501;
+            lbl.text = [NSString stringWithFormat:@"Tỷ lệ chia ngang: %ld%% / %ld%%", (long)pct, (long)(100 - pct)];
+            lbl.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            lbl.textColor = CPSOLEDTextPrimary();
+            [cell.contentView addSubview:lbl];
+
+            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(16.0, 28.0, MAX(200.0, tv.bounds.size.width - 64.0), 30.0)];
+            sl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            sl.minimumValue = 0.35f;
+            sl.maximumValue = 0.70f;
+            sl.value = (float)p.splitRatio;
+            sl.minimumTrackTintColor = CPSOLEDEmerald();
+            [sl addTarget:self action:@selector(handleRatioSliderChanged:) forControlEvents:UIControlEventValueChanged];
+            [cell.contentView addSubview:sl];
+            return cell;
+        }
+
+        // Last row in section 0: Auto-hide Dock toggle
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"Tự động ẩn thanh Dock (full màn hình)";
+        cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        cell.textLabel.textColor = CPSOLEDTextPrimary();
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = p.autoHideDock;
+        sw.onTintColor = CPSOLEDEmerald();
+        [sw addTarget:self action:@selector(handleAutoHideDockToggled:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.textLabel.textColor = CPSOLEDTextPrimary();
+        cell.detailTextLabel.textColor = CPSOLEDSkyBlue();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+
+        if (indexPath.row == 0) {
+            if (p.style == CPSPresetLayoutStyleBento3) {
+                cell.textLabel.text = @"Ô Lớn (CarPlay gốc)";
+                cell.detailTextLabel.text = CPSPresetSlotSummaryText(CPSPresetSlotNativeApp, p.primaryBundleID);
+                cell.detailTextLabel.textColor = CPSOLEDEmerald();
+            } else if (p.style == CPSPresetLayoutStyleHybrid) {
+                cell.textLabel.text = @"Ô CarPlay gốc";
+                cell.detailTextLabel.text = CPSPresetSlotSummaryText(CPSPresetSlotNativeApp, p.primaryBundleID);
+                cell.detailTextLabel.textColor = CPSOLEDEmerald();
+            } else {
+                cell.textLabel.text = @"Ô Trái";
+                cell.detailTextLabel.text = CPSPresetSlotSummaryText(p.slotPrimaryKind, p.primaryBundleID);
+            }
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = (p.style == CPSPresetLayoutStyleBento3) ? @"Ô Trên" : @"Ô Phải";
+            cell.detailTextLabel.text = CPSPresetSlotSummaryText(p.slotSecondaryKind, p.secondaryBundleID);
+        } else {
+            cell.textLabel.text = @"Ô Dưới";
+            cell.detailTextLabel.text = CPSPresetSlotSummaryText(p.slotTertiaryKind, p.tertiaryBundleID);
+        }
+        return cell;
+    }
+
+    // Section 2: 5 Info Card Field Switches
+    static NSString *const kTitles[5] = {
+        @"Giờ hiện tại (24h)",
+        @"Thứ & Ngày Dương lịch",
+        @"Ngày Âm lịch (hoa sen vàng)",
+        @"Thời tiết & Vị trí GPS",
+        @"Nhiệt độ iPhone hiện tại (Mát / Ấm / Nóng)"
+    };
+    static const uint32_t kBits[5] = {
+        CPSInfoFieldClock24h,
+        CPSInfoFieldSolarDate,
+        CPSInfoFieldLunarDate,
+        CPSInfoFieldWeather,
+        CPSInfoFieldPhoneThermal
+    };
+    NSInteger r = indexPath.row;
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor = CPSOLEDCardBg();
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.text = kTitles[r];
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    cell.textLabel.textColor = CPSOLEDTextPrimary();
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.tag = (NSInteger)kBits[r];
+    sw.on = ((p.infoFieldMask & kBits[r]) != 0);
+    sw.onTintColor = CPSOLEDSkyBlue();
+    [sw addTarget:self action:@selector(handleInfoFieldToggled:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = sw;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tv deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        [self openRenameDialog];
+    } else if (indexPath.section == 1) {
+        [self openSlotPickerForSlotIndex:indexPath.row];
+    }
+}
+
+- (void)handleStyleChanged:(UISegmentedControl *)seg {
+    NSInteger idx = seg.selectedSegmentIndex;
+    if (idx == 0) {
+        self.workingPreset.style = CPSPresetLayoutStyleBento3;
+        self.workingPreset.splitRatio = 0.58;
+        self.workingPreset.autoHideDock = YES;
+        self.workingPreset.slotPrimaryKind = CPSPresetSlotNativeApp;
+        if (!self.workingPreset.primaryBundleID.length) self.workingPreset.primaryBundleID = @"com.google.Maps";
+    } else if (idx == 1) {
+        self.workingPreset.style = CPSPresetLayoutStyleHybrid;
+        self.workingPreset.splitRatio = 0.50;
+        self.workingPreset.slotPrimaryKind = CPSPresetSlotNativeApp;
+    } else {
+        self.workingPreset.style = CPSPresetLayoutStyleDual;
+        self.workingPreset.splitRatio = 0.50;
+        if (self.workingPreset.slotPrimaryKind == CPSPresetSlotNativeApp) {
+            self.workingPreset.slotPrimaryKind = CPSPresetSlotUIPhoneApp;
+            self.workingPreset.primaryBundleID = @"com.google.ios.youtube";
+        }
+    }
+    [self refreshPreviewAndTable];
+}
+
+- (void)handlePrimarySideChanged:(UISegmentedControl *)seg {
+    self.workingPreset.primaryOnRight = (seg.selectedSegmentIndex == 1);
+    [self.previewHeader updateWithPreset:self.workingPreset];
+}
+
+- (void)handleRatioSliderChanged:(UISlider *)sl {
+    CGFloat stepped = round(sl.value * 20.0) / 20.0;
+    self.workingPreset.splitRatio = MIN(MAX(stepped, 0.35), 0.70);
+    UIView *content = sl.superview;
+    UILabel *lbl = (UILabel *)[content viewWithTag:501];
+    if ([lbl isKindOfClass:[UILabel class]]) {
+        NSInteger pct = (NSInteger)llround(self.workingPreset.splitRatio * 100.0);
+        lbl.text = [NSString stringWithFormat:@"Tỷ lệ chia ngang: %ld%% / %ld%%", (long)pct, (long)(100 - pct)];
+    }
+    [self.previewHeader updateWithPreset:self.workingPreset];
+}
+
+- (void)handleAutoHideDockToggled:(UISwitch *)sw {
+    self.workingPreset.autoHideDock = sw.isOn;
+}
+
+- (void)handleInfoFieldToggled:(UISwitch *)sw {
+    uint32_t bit = (uint32_t)sw.tag;
+    if (sw.isOn) {
+        self.workingPreset.infoFieldMask |= bit;
+    } else {
+        self.workingPreset.infoFieldMask &= ~bit;
+    }
+    [self.previewHeader updateWithPreset:self.workingPreset];
+}
+
+@end
+
+// Preset List Manager (up to 3 saved favorite presets)
+@interface CPSFavoritePresetsListController ()
+@property (nonatomic, strong) NSMutableArray<CPSFavoritePreset *> *presets;
+@end
+
+@implementation CPSFavoritePresetsListController
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CPSStyleOLEDTable(self);
+    self.title = @"Mẫu yêu thích";
+    self.tableView.rowHeight = 62.0;
+
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Xong"
+                                                                             style:UIBarButtonItemStyleDone
+                                                                            target:self
+                                                                            action:@selector(dismissSelf)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                                                           target:self
+                                                                                           action:@selector(handleCreateNewPreset)];
+    [self reloadPresets];
+}
+
+- (void)reloadPresets {
+    [[CPSPreferences sharedInstance] reload];
+    self.presets = [NSMutableArray array];
+    for (CPSFavoritePreset *p in ([CPSPreferences sharedInstance].favoritePresets ?: @[])) {
+        [self.presets addObject:[p copy]];
+    }
+    self.navigationItem.rightBarButtonItem.enabled = ((NSInteger)self.presets.count < kCPSMaxFavoritePresets);
+    [self.tableView reloadData];
+}
+
+- (void)persistPresets {
+    [[CPSPreferences sharedInstance] saveFavoritePresets:[self.presets copy]];
+    CPSPostInternalPrefsChanged();
+    self.navigationItem.rightBarButtonItem.enabled = ((NSInteger)self.presets.count < kCPSMaxFavoritePresets);
+    [self.tableView reloadData];
+}
+
+- (void)dismissSelf {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)handleCreateNewPreset {
+    if ((NSInteger)self.presets.count >= kCPSMaxFavoritePresets) {
+        CPSShowOLEDToast(self, @"Đã đủ 3/3 mẫu", @"Vuốt trái để xóa bớt mẫu cũ trước khi tạo thêm.");
+        return;
+    }
+    NSInteger nextIdx = (NSInteger)self.presets.count;
+    CPSFavoritePreset *fresh = [CPSFavoritePreset newEmptyPresetWithIndex:(nextIdx + 1)];
+    __weak typeof(self) weakSelf = self;
+    CPSFavoritePresetEditorController *editor = [[CPSFavoritePresetEditorController alloc]
+        initWithPreset:fresh
+           presetIndex:nextIdx
+                onSave:^(CPSFavoritePreset *savedPreset) {
+        CPSFavoritePresetsListController *ss = weakSelf;
+        if (!ss || !savedPreset) return;
+        [ss.presets addObject:savedPreset];
+        [ss persistPresets];
+    }];
+    [self.navigationController pushViewController:editor animated:YES];
+}
+
+- (void)handleAddDefaultBentoSample {
+    if ((NSInteger)self.presets.count >= kCPSMaxFavoritePresets) return;
+    CPSFavoritePreset *sample = [CPSFavoritePreset defaultBentoSamplePreset];
+    sample.presetID = [[NSUUID UUID] UUIDString];
+    [self.presets addObject:sample];
+    [self persistPresets];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tv {
+    return 2;
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) {
+        return [NSString stringWithFormat:@"DANH SÁCH MẪU ĐÃ LƯU (%lu / %d)", (unsigned long)self.presets.count, kCPSMaxFavoritePresets];
+    }
+    return @"THÊM MẪU MỚI";
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"Chạm vào mẫu để chỉnh sửa trực quan; vuốt sang trái để xóa. Các mẫu đã lưu sẽ xuất hiện ngay trong menu Bố cục trên màn hình CarPlay.";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return MAX(1, (NSInteger)self.presets.count);
+    return ((NSInteger)self.presets.count < kCPSMaxFavoritePresets) ? 2 : 1;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        if (self.presets.count == 0) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"Chưa có mẫu nào — bấm \"+ Tạo Mẫu yêu thích mới\" bên dưới";
+            cell.textLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+            cell.textLabel.textColor = CPSOLEDTextMuted();
+            cell.textLabel.numberOfLines = 2;
+            return cell;
+        }
+        CPSFavoritePreset *p = self.presets[(NSUInteger)indexPath.row];
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.textLabel.text = [NSString stringWithFormat:@"★ %@", p.name ?: @"Mẫu"];
+        cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        cell.textLabel.textColor = CPSOLEDTextPrimary();
+
+        NSString *desc = nil;
+        if (p.style == CPSPresetLayoutStyleBento3) {
+            desc = [NSString stringWithFormat:@"Bento 3 Ô · %@ | %@ + %@",
+                    CPSPresetSlotSummaryText(CPSPresetSlotNativeApp, p.primaryBundleID),
+                    CPSPresetSlotSummaryText(p.slotSecondaryKind, p.secondaryBundleID),
+                    CPSPresetSlotSummaryText(p.slotTertiaryKind, p.tertiaryBundleID)];
+        } else if (p.style == CPSPresetLayoutStyleHybrid) {
+            desc = [NSString stringWithFormat:@"Hybrid · %@ | %@",
+                    CPSPresetSlotSummaryText(CPSPresetSlotNativeApp, p.primaryBundleID),
+                    CPSPresetSlotSummaryText(p.slotSecondaryKind, p.secondaryBundleID)];
+        } else {
+            desc = [NSString stringWithFormat:@"Chia đôi · %@ | %@",
+                    CPSPresetSlotSummaryText(p.slotPrimaryKind, p.primaryBundleID),
+                    CPSPresetSlotSummaryText(p.slotSecondaryKind, p.secondaryBundleID)];
+        }
+        cell.detailTextLabel.text = desc;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.5];
+        cell.detailTextLabel.textColor = CPSOLEDTextMuted();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    // Section 1: Actions
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor = CPSOLEDCardBg();
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightBold];
+    if ((NSInteger)self.presets.count >= kCPSMaxFavoritePresets) {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"Đã đạt tối đa 3 / 3 mẫu (vuốt trái mẫu cũ để xóa)";
+        cell.textLabel.textColor = CPSOLEDTextMuted();
+        cell.textLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+        return cell;
+    }
+    if (indexPath.row == 0) {
+        cell.textLabel.text = @"Tạo Mẫu yêu thích mới";
+        cell.textLabel.textColor = CPSOLEDEmerald();
+        cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        cell.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill" withConfiguration:cfg];
+        cell.imageView.tintColor = CPSOLEDEmerald();
+    } else {
+        cell.textLabel.text = @"Thêm nhanh Mẫu Bento chuẩn (Bản đồ + Thông Tin + Nhạc)";
+        cell.textLabel.textColor = CPSOLEDSkyBlue();
+        cell.textLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+        cell.imageView.image = [UIImage systemImageNamed:@"sparkles.rectangle.stack.fill" withConfiguration:cfg];
+        cell.imageView.tintColor = CPSOLEDSkyBlue();
+    }
+    return cell;
+}
+
+- (BOOL)tableView:(__unused UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    return (indexPath.section == 0 && self.presets.count > 0);
+}
+
+- (void)tableView:(__unused UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (editingStyle == UITableViewCellEditingStyleDelete && indexPath.section == 0 && indexPath.row < (NSInteger)self.presets.count) {
+        [self.presets removeObjectAtIndex:(NSUInteger)indexPath.row];
+        [self persistPresets];
+    }
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tv deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0 && self.presets.count > 0) {
+        NSInteger idx = indexPath.row;
+        CPSFavoritePreset *existing = self.presets[(NSUInteger)idx];
+        __weak typeof(self) weakSelf = self;
+        CPSFavoritePresetEditorController *editor = [[CPSFavoritePresetEditorController alloc]
+            initWithPreset:existing
+               presetIndex:idx
+                    onSave:^(CPSFavoritePreset *savedPreset) {
+            CPSFavoritePresetsListController *ss = weakSelf;
+            if (!ss || !savedPreset || idx >= (NSInteger)ss.presets.count) return;
+            ss.presets[(NSUInteger)idx] = savedPreset;
+            [ss persistPresets];
+        }];
+        [self.navigationController pushViewController:editor animated:YES];
+    } else if (indexPath.section == 1 && (NSInteger)self.presets.count < kCPSMaxFavoritePresets) {
+        if (indexPath.row == 0) {
+            [self handleCreateNewPreset];
+        } else {
+            [self handleAddDefaultBentoSample];
+        }
+    }
 }
 
 @end

@@ -199,6 +199,8 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 @property (nonatomic, strong) UIButton *killMapsBtn;
 @property (nonatomic, strong) UIButton *exitSplitBtn;
 @property (nonatomic, strong) UIButton *closeBtn;
+@property (nonatomic, strong) UIButton *infoWidgetBtn;
+@property (nonatomic, strong) UIButton *musicWidgetBtn;
 @property (nonatomic, strong) UICollectionView *collectionView;
 @property (nonatomic, strong) UICollectionViewFlowLayout *flowLayout;
 @property (nonatomic, strong) UILabel *emptyLabel;
@@ -283,6 +285,39 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
         [_closeBtn addTarget:self action:@selector(handleClose) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_closeBtn];
 
+        UIImageSymbolConfiguration *wCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.5 weight:UIImageSymbolWeightBold];
+        _infoWidgetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_infoWidgetBtn setImage:[UIImage systemImageNamed:@"clock.badge.checkmark.fill" withConfiguration:wCfg] forState:UIControlStateNormal];
+        [_infoWidgetBtn setTitle:@" Thẻ Thông Tin (Giờ · Lịch · Thời tiết)" forState:UIControlStateNormal];
+        [_infoWidgetBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _infoWidgetBtn.tintColor = [UIColor colorWithRed:0.98 green:0.78 blue:0.24 alpha:1.0];
+        _infoWidgetBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+        _infoWidgetBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+        _infoWidgetBtn.titleLabel.minimumScaleFactor = 0.78;
+        _infoWidgetBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.18 blue:0.38 alpha:0.94];
+        _infoWidgetBtn.layer.cornerRadius = 9.0;
+        _infoWidgetBtn.layer.borderWidth = 1.0;
+        _infoWidgetBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.58 blue:0.98 alpha:0.70].CGColor;
+        _infoWidgetBtn.hidden = YES;
+        [_infoWidgetBtn addTarget:self action:@selector(handleSelectInfoWidget) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_infoWidgetBtn];
+
+        _musicWidgetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_musicWidgetBtn setImage:[UIImage systemImageNamed:@"music.note.list" withConfiguration:wCfg] forState:UIControlStateNormal];
+        [_musicWidgetBtn setTitle:@" Thẻ Phát Nhạc (Now Playing)" forState:UIControlStateNormal];
+        [_musicWidgetBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _musicWidgetBtn.tintColor = [UIColor colorWithRed:0.32 green:0.80 blue:1.0 alpha:1.0];
+        _musicWidgetBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+        _musicWidgetBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+        _musicWidgetBtn.titleLabel.minimumScaleFactor = 0.78;
+        _musicWidgetBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.18 blue:0.38 alpha:0.94];
+        _musicWidgetBtn.layer.cornerRadius = 9.0;
+        _musicWidgetBtn.layer.borderWidth = 1.0;
+        _musicWidgetBtn.layer.borderColor = [UIColor colorWithRed:0.24 green:0.58 blue:0.98 alpha:0.70].CGColor;
+        _musicWidgetBtn.hidden = YES;
+        [_musicWidgetBtn addTarget:self action:@selector(handleSelectMusicWidget) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_musicWidgetBtn];
+
         _flowLayout = [[UICollectionViewFlowLayout alloc] init];
         _flowLayout.itemSize = CGSizeMake(72.0, 74.0);
         _flowLayout.minimumInteritemSpacing = 6.0;
@@ -316,10 +351,14 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
     self.swapBtn.hidden = !self.allowSwapAction;
 
     BOOL isNative = (self.filterMode == CPSAppPickerFilterNativeCarPlay || self.selectedTarget == CPSPickerTargetHybridNative);
+    BOOL showWidgets = (self.allowWidgetCards && !isNative && self.selectedTarget != CPSPickerTargetFull);
+    self.infoWidgetBtn.hidden = !showWidgets;
+    self.musicWidgetBtn.hidden = !showWidgets;
+
     UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightBold];
 
     if (isNative) {
-        NSString *sideTxt = self.hybridNativeOnRight ? @"Ô Phải" : @"Ô Trái";
+        NSString *sideTxt = self.hybridNativeOnRight ? @"Ô Phải" : @"Ô Trái / Ô Lớn";
         self.modePillView.backgroundColor = [UIColor colorWithRed:0.08 green:0.46 blue:0.34 alpha:0.86];
         self.modePillView.layer.borderColor = [UIColor colorWithRed:0.28 green:0.90 blue:0.68 alpha:0.78].CGColor;
         self.modePillIcon.image = [UIImage systemImageNamed:@"car.fill" withConfiguration:icCfg];
@@ -331,19 +370,25 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
         NSString *slotTxt = @"UI Phone";
         switch (self.selectedTarget) {
             case CPSPickerTargetLeft:
-                slotTxt = @"App UI Phone — Ô Trái";
+                slotTxt = @"Ô Trái — App UI Phone hoặc Thẻ";
                 break;
             case CPSPickerTargetRight:
-                slotTxt = @"App UI Phone — Ô Phải";
+                slotTxt = @"Ô Phải — App UI Phone hoặc Thẻ";
                 break;
             case CPSPickerTargetHybridRight:
-                slotTxt = self.hybridNativeOnRight ? @"App UI Phone — Ô Trái" : @"App UI Phone — Ô Phải";
+                slotTxt = self.hybridNativeOnRight ? @"Ô Trái — App UI Phone hoặc Thẻ" : @"Ô Phải — App UI Phone hoặc Thẻ";
                 break;
             case CPSPickerTargetFull:
                 slotTxt = @"App UI Phone — 1 Màn hình";
                 break;
             case CPSPickerTargetHybridNative:
                 slotTxt = self.hybridNativeOnRight ? @"App CarPlay gốc — Ô Phải" : @"App CarPlay gốc — Ô Trái";
+                break;
+            case CPSPickerTargetBentoTop:
+                slotTxt = @"Bento Ô Trên — App UI Phone hoặc Thẻ";
+                break;
+            case CPSPickerTargetBentoBottom:
+                slotTxt = @"Bento Ô Dưới — App UI Phone hoặc Thẻ";
                 break;
         }
         self.modePillView.backgroundColor = [UIColor colorWithRed:0.08 green:0.26 blue:0.48 alpha:0.86];
@@ -352,7 +397,7 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
         self.modePillIcon.tintColor = [UIColor colorWithRed:0.56 green:0.88 blue:1.0 alpha:1.0];
         self.modePillLabel.text = slotTxt;
         self.targetHintLabel.text = (self.filterMode == CPSAppPickerFilterUIPhone)
-            ? @"Chỉ hiển thị app UI Phone"
+            ? @"Chọn thẻ tiện ích hoặc app UI Phone"
             : slotTxt;
         self.targetHintLabel.textColor = [UIColor colorWithRed:0.58 green:0.88 blue:1.0 alpha:1.0];
     }
@@ -379,6 +424,11 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 
 - (void)setAllowSwapAction:(BOOL)allowSwapAction {
     _allowSwapAction = allowSwapAction;
+    [self updateTargetHintText];
+}
+
+- (void)setAllowWidgetCards:(BOOL)allowWidgetCards {
+    _allowWidgetCards = allowWidgetCards;
     [self updateTargetHintText];
 }
 
@@ -412,6 +462,14 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
     self.targetHintLabel.frame = CGRectMake(10.0, row2Y, MAX(0.0, rx - 10.0), row2H);
 
     CGFloat listY = row2Y + row2H + 4.0;
+    if (!self.infoWidgetBtn.hidden && !self.musicWidgetBtn.hidden) {
+        CGFloat wRowH = 28.0;
+        CGFloat gap = 6.0;
+        CGFloat halfW = floor((w - 16.0 - gap) * 0.5);
+        self.infoWidgetBtn.frame = CGRectMake(8.0, listY, halfW, wRowH);
+        self.musicWidgetBtn.frame = CGRectMake(8.0 + halfW + gap, listY, halfW, wRowH);
+        listY += wRowH + 4.0;
+    }
     self.collectionView.frame = CGRectMake(0, listY, w, MAX(0, h - listY));
     self.emptyLabel.frame = CGRectInset(self.collectionView.frame, 18.0, 16.0);
 
@@ -543,6 +601,18 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 - (void)handleClose {
     if ([self.delegate respondsToSelector:@selector(appPickerDidRequestClose:)]) {
         [self.delegate appPickerDidRequestClose:self];
+    }
+}
+
+- (void)handleSelectInfoWidget {
+    if ([self.delegate respondsToSelector:@selector(appPicker:didSelectWidgetKind:target:)]) {
+        [self.delegate appPicker:self didSelectWidgetKind:CPSPresetSlotInfoWidget target:self.selectedTarget];
+    }
+}
+
+- (void)handleSelectMusicWidget {
+    if ([self.delegate respondsToSelector:@selector(appPicker:didSelectWidgetKind:target:)]) {
+        [self.delegate appPicker:self didSelectWidgetKind:CPSPresetSlotMusicWidget target:self.selectedTarget];
     }
 }
 

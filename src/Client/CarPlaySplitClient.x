@@ -950,6 +950,20 @@ static void CPSHandleVietMapFlutterMethod(NSString *channelName, NSString *metho
     }
 }
 
+static NSTimeInterval gLastWeatherGPSPublishTS = 0;
+
+static void CPSMaybeEmitGPSCoordinateForWeather(CLLocation *loc) {
+    if (!gTweakEnabled || !loc) return;
+    if (!CLLocationCoordinate2DIsValid(loc.coordinate)) return;
+    double lat = loc.coordinate.latitude;
+    double lon = loc.coordinate.longitude;
+    if (fabs(lat) < 0.01 && fabs(lon) < 0.01) return;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (gLastWeatherGPSPublishTS > 0 && (now - gLastWeatherGPSPublishTS) < 300.0) return;
+    gLastWeatherGPSPublishTS = now;
+    CPSSendUDPPacket(kCPSUDPPortSpringBoard, [NSString stringWithFormat:@"GPS_LOC|%.4f|%.4f", lat, lon]);
+}
+
 static void CPSPollHUDTelemetryTick(void) {
     if (!CPSIsHUDCollectorActiveNow()) return;
     CPSEnsureClientTables();
@@ -960,11 +974,6 @@ static void CPSPollHUDTelemetryTick(void) {
         CPSPublishVietMapHUDSnapshot(NO);
     }
 
-    // Live GPS speed fallback from CLLocationManager ONLY if Flutter updateCurrentSpeed hasn't reported in >3.5s
-    if ((now - gHUDLastFlutterSpeedTS) < 3.5) {
-        return;
-    }
-
     CLLocation *bestLoc = nil;
     for (CLLocationManager *lm in gTrackedLocManagers) {
         CLLocation *loc = lm.location;
@@ -973,6 +982,15 @@ static void CPSPollHUDTelemetryTick(void) {
             bestLoc = loc;
         }
     }
+    if (bestLoc && fabs([bestLoc.timestamp timeIntervalSinceNow]) < 30.0) {
+        CPSMaybeEmitGPSCoordinateForWeather(bestLoc);
+    }
+
+    // Live GPS speed fallback from CLLocationManager ONLY if Flutter updateCurrentSpeed hasn't reported in >3.5s
+    if ((now - gHUDLastFlutterSpeedTS) < 3.5) {
+        return;
+    }
+
     if (bestLoc && fabs([bestLoc.timestamp timeIntervalSinceNow]) < 10.0) {
         double rawSpd = bestLoc.speed;
         NSInteger kmh = (rawSpd >= 0.0) ? (NSInteger)llround(rawSpd * 3.6) : 0;
@@ -2483,6 +2501,13 @@ static __thread BOOL tInScreenBoundsHook = NO;
         return;
     }
     %orig;
+    __weak CLLocationManager *weakLM = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLLocation *loc = weakLM.location;
+        if (loc) {
+            CPSMaybeEmitGPSCoordinateForWeather(loc);
+        }
+    });
 }
 
 %end

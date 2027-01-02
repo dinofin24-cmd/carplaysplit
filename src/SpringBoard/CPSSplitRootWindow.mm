@@ -96,6 +96,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign, readwrite) BOOL isDebugMainScreen;
 @property (nonatomic, strong, readwrite) CPSPaneController *leftPane;
 @property (nonatomic, strong, readwrite) CPSPaneController *rightPane;
+@property (nonatomic, strong, readwrite) CPSPaneController *bottomPane;
+@property (nonatomic, strong, readwrite) CPSBentoWidgetCardView *widgetCardA;
+@property (nonatomic, strong, readwrite) CPSBentoWidgetCardView *widgetCardB;
 @property (nonatomic, strong, readwrite) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readwrite) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readwrite) CPSOnCarKeyboardView *keyboardView;
@@ -103,6 +106,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong, readwrite) CPSTrafficHUDView *trafficHUDView;
 
 @property (nonatomic, strong) CPSPassthroughCanvas *canvasView;
+@property (nonatomic, strong) UIView *bentoNativeMaskView;
+@property (nonatomic, strong) CAShapeLayer *bentoNativeSpandrelLayer;
+@property (nonatomic, strong) CAShapeLayer *bentoNativeBorderLayer;
+@property (nonatomic, strong) UIView *bentoBackdropView;
 @property (nonatomic, strong) UIView *dividerView;
 @property (nonatomic, strong) UIView *dividerVisualBar;
 @property (nonatomic, strong) UIView *dividerGrip;
@@ -119,6 +126,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIButton *layoutHybridBtn;
 @property (nonatomic, strong) UIButton *layoutDualBtn;
 @property (nonatomic, strong) UIButton *layoutSingleBtn;
+@property (nonatomic, strong) UIView *layoutMenuRowDivider;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *presetMenuButtons;
 @property (nonatomic, assign) BOOL layoutMenuVisible;
 @property (nonatomic, strong) NSTimer *layoutMenuAutoHideTimer;
 @property (nonatomic, assign) BOOL chromeControlsVisible;
@@ -126,6 +135,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign) NSTimeInterval lastTouchNotifyTS;
 @property (nonatomic, assign) BOOL dockAutoHidden;
 @property (nonatomic, assign) BOOL wasYouTubeAutoHidingDock;
+@property (nonatomic, assign) BOOL wasPresetAutoHidingDock;
 @property (nonatomic, strong) NSTimer *dockAutoHideTimer;
 @property (nonatomic, strong) UIView *dockEdgeRevealStrip;
 @property (nonatomic, strong) UIView *dockEdgeHandlePill;
@@ -148,6 +158,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         _layoutMode = CPSLayoutModeOff;
         _unifiedHomeVisible = YES;
         _splitRatio = 0.50;
+        _bentoTopRatio = 0.53;
+        _activePresetIndex = -1;
+        _presetAutoHideDock = NO;
+        _slotAKind = CPSPresetSlotUIPhoneApp;
+        _slotBKind = CPSPresetSlotUIPhoneApp;
+        _activeInfoFieldMask = kCPSInfoFieldMaskAll;
         _cinemaZoomMode = CPSCinemaZoomFit100;
 
         [self createNativeWindowWithDisplayConfig:displayConfiguration];
@@ -251,10 +267,48 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _chromeControlsVisible = YES;
     [hostView addSubview:_canvasView];
 
+    // Bento 3-Pane OLED Black Backdrop & Non-Interactive Rounded Sapphire Frame for Native CarPlay Map
+    _bentoNativeMaskView = [[UIView alloc] initWithFrame:CGRectZero];
+    _bentoNativeMaskView.backgroundColor = [UIColor clearColor];
+    _bentoNativeMaskView.userInteractionEnabled = NO;
+    _bentoNativeMaskView.hidden = YES;
+
+    _bentoNativeSpandrelLayer = [CAShapeLayer layer];
+    _bentoNativeSpandrelLayer.fillRule = kCAFillRuleEvenOdd;
+    _bentoNativeSpandrelLayer.fillColor = [UIColor blackColor].CGColor;
+    [_bentoNativeMaskView.layer addSublayer:_bentoNativeSpandrelLayer];
+
+    _bentoNativeBorderLayer = [CAShapeLayer layer];
+    _bentoNativeBorderLayer.fillColor = [UIColor clearColor].CGColor;
+    _bentoNativeBorderLayer.strokeColor = [UIColor colorWithRed:0.20 green:0.54 blue:0.98 alpha:0.55].CGColor;
+    _bentoNativeBorderLayer.lineWidth = 1.2;
+    [_bentoNativeMaskView.layer addSublayer:_bentoNativeBorderLayer];
+    [_canvasView addSubview:_bentoNativeMaskView];
+
+    _bentoBackdropView = [[UIView alloc] initWithFrame:CGRectZero];
+    _bentoBackdropView.backgroundColor = [UIColor blackColor];
+    _bentoBackdropView.hidden = YES;
+    [_canvasView addSubview:_bentoBackdropView];
+
     _leftPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideLeft];
     _rightPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideRight];
+    _bottomPane = [[CPSPaneController alloc] initWithSide:CPSPaneSideBottom];
     [_canvasView addSubview:_leftPane.view];
     [_canvasView addSubview:_rightPane.view];
+    [_canvasView addSubview:_bottomPane.view];
+    _bottomPane.view.hidden = YES;
+
+    _widgetCardA = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
+    _widgetCardA.delegate = self;
+    _widgetCardA.slotTag = 1;
+    _widgetCardA.hidden = YES;
+    [_canvasView addSubview:_widgetCardA];
+
+    _widgetCardB = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
+    _widgetCardB.delegate = self;
+    _widgetCardB.slotTag = 2;
+    _widgetCardB.hidden = YES;
+    [_canvasView addSubview:_widgetCardB];
 
     _unifiedHomeView = [[CPSUnifiedHomeView alloc] initWithFrame:CGRectZero];
     _unifiedHomeView.delegate = self;
@@ -298,7 +352,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_dividerSwapButton addTarget:self action:@selector(handleDividerSwapTap) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_dividerSwapButton];
 
-    // Dedicated top-right Switch App button for the Native CarPlay half in Hybrid mode (filters Native CarPlay apps only)
+    // Dedicated top-right Switch App button for the Native CarPlay half in Hybrid / Bento3 mode
     _nativeSwitchButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIImageSymbolConfiguration *natCfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold];
     [_nativeSwitchButton setImage:[UIImage systemImageNamed:@"square.grid.2x2.fill" withConfiguration:natCfg] forState:UIControlStateNormal];
@@ -311,7 +365,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_nativeSwitchButton addTarget:self action:@selector(handleNativeSwitchTap) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_nativeSwitchButton];
 
-    // Centered "+ Thêm App CarPlay gốc" pill shown on real CarPlay when the Native CarPlay half in Hybrid has no open app yet
+    // Centered "+ Thêm App CarPlay gốc" pill shown on real CarPlay when the Native CarPlay half has no open app yet
     _nativeEmptyAddButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [_nativeEmptyAddButton setTitle:@"+ Thêm App CarPlay gốc" forState:UIControlStateNormal];
     [_nativeEmptyAddButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -447,7 +501,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_layoutMenuBackdrop addTarget:self action:@selector(dismissLayoutMenu) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_layoutMenuBackdrop];
 
-    // Floating glass selector menu: [ Hybrid | Chia đôi | 1 Màn ]
+    // Floating glass selector menu:
+    // Row 1: [ Hybrid | Chia đôi | 1 Màn ]
+    // Row 2: [ ★ Mẫu 1 | ★ Mẫu 2 | ★ Mẫu 3 ]
     _layoutMenuView = [[UIView alloc] initWithFrame:CGRectZero];
     _layoutMenuView.clipsToBounds = YES;
     _layoutMenuView.layer.cornerRadius = 14.0;
@@ -492,6 +548,30 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _layoutSingleBtn.clipsToBounds = YES;
     [_layoutSingleBtn addTarget:self action:@selector(handleSelectSingleLayout) forControlEvents:UIControlEventTouchUpInside];
     [_layoutMenuView addSubview:_layoutSingleBtn];
+
+    _layoutMenuRowDivider = [[UIView alloc] initWithFrame:CGRectZero];
+    _layoutMenuRowDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    _layoutMenuRowDivider.hidden = YES;
+    [_layoutMenuView addSubview:_layoutMenuRowDivider];
+
+    _presetMenuButtons = [NSMutableArray arrayWithCapacity:kCPSMaxFavoritePresets];
+    UIImageSymbolConfiguration *starCfg = [UIImageSymbolConfiguration configurationWithPointSize:10.0 weight:UIImageSymbolWeightBold];
+    for (NSInteger i = 0; i < kCPSMaxFavoritePresets; i++) {
+        UIButton *pBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        pBtn.tag = i;
+        [pBtn setImage:[UIImage systemImageNamed:@"star.fill" withConfiguration:starCfg] forState:UIControlStateNormal];
+        pBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+        pBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+        pBtn.titleLabel.minimumScaleFactor = 0.72;
+        pBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 5.0, 0, 5.0);
+        pBtn.layer.cornerRadius = 9.5;
+        pBtn.clipsToBounds = YES;
+        pBtn.hidden = YES;
+        [pBtn addTarget:self action:@selector(handleSelectPresetButton:) forControlEvents:UIControlEventTouchUpInside];
+        [_presetMenuButtons addObject:pBtn];
+        [_layoutMenuView addSubview:pBtn];
+    }
+
     [_canvasView addSubview:_layoutMenuView];
 
     // Dedicated Close Simulator button pinned at top-right corner (ONLY in Full-Screen Landscape Simulator)
@@ -559,18 +639,27 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.unifiedHomeVisible && CGRectContainsPoint(self.unifiedHomeView.frame, pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
 
+    if (!self.widgetCardA.hidden && CGRectContainsPoint(self.widgetCardA.frame, pt)) return YES;
+    if (!self.widgetCardB.hidden && CGRectContainsPoint(self.widgetCardB.frame, pt)) return YES;
+    if (!self.bentoBackdropView.hidden && CGRectContainsPoint(self.bentoBackdropView.frame, pt)) return YES;
+
     switch (self.layoutMode) {
         case CPSLayoutModeOff:
             return NO;
-        case CPSLayoutModeHybridLeftNative:
-            return self.hybridNativeOnRight
-                ? CGRectContainsPoint(self.leftPane.view.frame, pt)
-                : CGRectContainsPoint(self.rightPane.view.frame, pt);
+        case CPSLayoutModeHybridLeftNative: {
+            CPSPaneController *uiPane = self.hybridNativeOnRight ? self.leftPane : self.rightPane;
+            return (!uiPane.view.hidden && CGRectContainsPoint(uiPane.view.frame, pt));
+        }
+        case CPSLayoutModeBento3: {
+            CPSPaneController *topPane = self.hybridNativeOnRight ? self.leftPane : self.rightPane;
+            return (!topPane.view.hidden && CGRectContainsPoint(topPane.view.frame, pt)) ||
+                   (!self.bottomPane.view.hidden && CGRectContainsPoint(self.bottomPane.view.frame, pt));
+        }
         case CPSLayoutModeSingle:
-            return CGRectContainsPoint(self.leftPane.view.frame, pt);
+            return (!self.leftPane.view.hidden && CGRectContainsPoint(self.leftPane.view.frame, pt));
         case CPSLayoutModeDualSplit:
-            return CGRectContainsPoint(self.leftPane.view.frame, pt) ||
-                   CGRectContainsPoint(self.rightPane.view.frame, pt);
+            return (!self.leftPane.view.hidden && CGRectContainsPoint(self.leftPane.view.frame, pt)) ||
+                   (!self.rightPane.view.hidden && CGRectContainsPoint(self.rightPane.view.frame, pt));
     }
     return NO;
 }
@@ -601,9 +690,19 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             [self.leftPane.bundleIdentifier isEqualToString:@"com.google.ios.youtube"]);
 }
 
+- (BOOL)isPresetAutoHideDockActive {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    return (prefs.dockEnabled &&
+            self.presetAutoHideDock &&
+            !self.unifiedHomeVisible &&
+            !self.cinemaFullscreenActive &&
+            self.layoutMode != CPSLayoutModeOff);
+}
+
 - (BOOL)isEffectiveDockAutoHideEnabled {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    return prefs.dockEnabled && (prefs.dockAutoHideEnabled || [self isYouTubeSingleIPadAutoHideDockActive]);
+    return prefs.dockEnabled &&
+           (prefs.dockAutoHideEnabled || [self isYouTubeSingleIPadAutoHideDockActive] || [self isPresetAutoHideDockActive]);
 }
 
 - (void)reloadDockAndHUDFromPreferences {
@@ -687,6 +786,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     return usable;
 }
 
+static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
+    return (kind == CPSPresetSlotInfoWidget || kind == CPSPresetSlotMusicWidget);
+}
+
 - (void)relayoutAnimated:(BOOL)animated {
     void (^apply)(void) = ^{
         if (self.isDebugMainScreen) {
@@ -694,8 +797,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
         CPSPreferences *prefs = [CPSPreferences sharedInstance];
 
-        // Automatically tuck Dock away in YouTube 1-Screen iPad mode (full 775x291 2-Col video + Up Next!)
-        // and restore Dock cleanly upon leaving if global Dock Auto-Hide is OFF.
+        // Auto-tuck Dock cleanly in YouTube 1-Screen iPad mode OR when active Preset enables autoHideDock
         BOOL ytAutoHideNow = [self isYouTubeSingleIPadAutoHideDockActive];
         if (ytAutoHideNow && !self.wasYouTubeAutoHidingDock) {
             self.wasYouTubeAutoHidingDock = YES;
@@ -704,7 +806,20 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dockAutoHideTimer = nil;
         } else if (!ytAutoHideNow && self.wasYouTubeAutoHidingDock) {
             self.wasYouTubeAutoHidingDock = NO;
-            if (!prefs.dockAutoHideEnabled) {
+            if (!prefs.dockAutoHideEnabled && ![self isPresetAutoHideDockActive]) {
+                self.dockAutoHidden = NO;
+            }
+        }
+
+        BOOL presetHideNow = [self isPresetAutoHideDockActive];
+        if (presetHideNow && !self.wasPresetAutoHidingDock) {
+            self.wasPresetAutoHidingDock = YES;
+            self.dockAutoHidden = YES;
+            [self.dockAutoHideTimer invalidate];
+            self.dockAutoHideTimer = nil;
+        } else if (!presetHideNow && self.wasPresetAutoHidingDock) {
+            self.wasPresetAutoHidingDock = NO;
+            if (!prefs.dockAutoHideEnabled && !ytAutoHideNow) {
                 self.dockAutoHidden = NO;
             }
         }
@@ -724,8 +839,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         }
         self.leftPane.topRightButtonExtraRightInset = 0.0;
         self.rightPane.topRightButtonExtraRightInset = 0.0;
+        self.bottomPane.topRightButtonExtraRightInset = 0.0;
         self.leftPane.chromeHidden = !self.chromeControlsVisible;
         self.rightPane.chromeHidden = !self.chromeControlsVisible;
+        self.bottomPane.chromeHidden = !self.chromeControlsVisible;
+        self.widgetCardA.chromeHidden = !self.chromeControlsVisible;
+        self.widgetCardB.chromeHidden = !self.chromeControlsVisible;
 
         BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
         BOOL dockIsAutoHidden = (showDock && [self isEffectiveDockAutoHideEnabled] && self.dockAutoHidden);
@@ -802,27 +921,46 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
         BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
         BOOL isHybrid = (self.layoutMode == CPSLayoutModeHybridLeftNative);
-        BOOL simHybrid = (isHybrid && self.isDebugMainScreen);
-        BOOL showDivider = ((isDual || isHybrid) && !self.unifiedHomeVisible && !self.cinemaFullscreenActive);
-        BOOL showNativeSwitch = (isHybrid && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
-        BOOL showNativeEmptyAdd = (isHybrid && !self.isDebugMainScreen && !self.nativeCarPlayShowingApp && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+        BOOL isBento = (self.layoutMode == CPSLayoutModeBento3);
+        BOOL hasNativeHalf = (isHybrid || isBento);
+        BOOL simNative = (hasNativeHalf && self.isDebugMainScreen);
+
+        BOOL showDivider = ((isDual || hasNativeHalf) && !self.unifiedHomeVisible && !self.cinemaFullscreenActive);
+        BOOL showNativeSwitch = (hasNativeHalf && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+        BOOL showNativeEmptyAdd = (hasNativeHalf && !self.isDebugMainScreen && !self.nativeCarPlayShowingApp && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
         BOOL divVisibleNow = (showDivider && !self.pickerVisible && (self.chromeControlsVisible || self.isDraggingDivider));
 
         self.leftPane.showCinemaFullButton = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.showCinemaFullButton = NO;
-        self.leftPane.dualSplitMode = (isDual || simHybrid);
-        self.rightPane.dualSplitMode = (isDual || simHybrid);
+        self.bottomPane.showCinemaFullButton = NO;
+        self.leftPane.dualSplitMode = (isDual || simNative || isBento);
+        self.rightPane.dualSplitMode = (isDual || simNative || isBento);
+        self.bottomPane.dualSplitMode = isBento;
         self.leftPane.singleScreenMode = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.singleScreenMode = NO;
-        self.leftPane.hybridMode = isHybrid;
-        self.rightPane.hybridMode = isHybrid;
-        self.leftPane.hybridNativeRole = (simHybrid && !self.hybridNativeOnRight);
-        self.rightPane.hybridNativeRole = (simHybrid && self.hybridNativeOnRight);
+        self.bottomPane.singleScreenMode = NO;
+        self.leftPane.hybridMode = hasNativeHalf;
+        self.rightPane.hybridMode = hasNativeHalf;
+        self.bottomPane.hybridMode = NO;
+        self.leftPane.hybridNativeRole = (simNative && !self.hybridNativeOnRight);
+        self.rightPane.hybridNativeRole = (simNative && self.hybridNativeOnRight);
+        self.bottomPane.hybridNativeRole = NO;
+        self.leftPane.bentoCardStyle = isBento;
+        self.rightPane.bentoCardStyle = isBento;
+        self.bottomPane.bentoCardStyle = isBento;
+
+        // Default hide Bento/Widget overlays before mode-specific layout
+        self.bentoNativeMaskView.hidden = YES;
+        self.bentoBackdropView.hidden = YES;
+        self.bottomPane.view.hidden = YES;
+        self.widgetCardA.hidden = YES;
+        self.widgetCardB.hidden = YES;
 
         BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
         CGFloat splitX = usable.origin.x + round(usable.size.width * self.splitRatio);
         CGRect leftF = CGRectMake(usable.origin.x, usable.origin.y, MAX(0.0, splitX - usable.origin.x), usable.size.height);
         CGRect rightF = CGRectMake(splitX, usable.origin.y, MAX(0.0, CGRectGetMaxX(usable) - splitX), usable.size.height);
+        CGRect nativeOverlayRect = self.hybridNativeOnRight ? rightF : leftF;
 
         if (self.layoutMode == CPSLayoutModeOff) {
             self.leftPane.view.hidden = YES;
@@ -850,56 +988,179 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
                 [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                 [self.leftPane updateFrame:singleF];
             }
+        } else if (isBento) {
+            // Bento 3-Pane: Large Native CarPlay Map Card + 2 Vertically Stacked Frosted Sapphire Cards
+            self.cinemaFullscreenActive = NO;
+            self.cinemaBar.hidden = YES;
+            self.floatingPill.hidden = !showFallbackPill;
+
+            CGFloat pad = 5.0;
+            CGFloat gap = 6.0;
+            CGFloat cornerR = 14.0;
+            CGRect natHalf = self.hybridNativeOnRight ? rightF : leftF;
+            CGRect stackHalf = self.hybridNativeOnRight ? leftF : rightF;
+
+            CGRect natCardF = CGRectMake(
+                natHalf.origin.x + (self.hybridNativeOnRight ? (gap * 0.5) : pad),
+                natHalf.origin.y + pad,
+                MAX(60.0, natHalf.size.width - pad - gap * 0.5),
+                MAX(60.0, natHalf.size.height - pad * 2.0)
+            );
+            nativeOverlayRect = natCardF;
+
+            CGRect stackInner = CGRectMake(
+                stackHalf.origin.x + (self.hybridNativeOnRight ? pad : (gap * 0.5)),
+                stackHalf.origin.y + pad,
+                MAX(60.0, stackHalf.size.width - pad - gap * 0.5),
+                MAX(60.0, stackHalf.size.height - pad * 2.0)
+            );
+            CGFloat topRatio = MIN(MAX(self.bentoTopRatio, 0.35), 0.65);
+            CGFloat topH = round((stackInner.size.height - gap) * topRatio);
+            CGFloat botH = MAX(40.0, stackInner.size.height - gap - topH);
+            CGRect topCardF = CGRectMake(stackInner.origin.x, stackInner.origin.y, stackInner.size.width, topH);
+            CGRect botCardF = CGRectMake(stackInner.origin.x, CGRectGetMaxY(topCardF) + gap, stackInner.size.width, botH);
+
+            // Solid OLED black backdrop behind stacked column so native CarPlay tiles never bleed through 6pt gutters
+            self.bentoBackdropView.hidden = NO;
+            self.bentoBackdropView.frame = stackHalf;
+
+            CPSPaneController *simNatPane = self.hybridNativeOnRight ? self.rightPane : self.leftPane;
+            CPSPaneController *topUIPane = self.hybridNativeOnRight ? self.leftPane : self.rightPane;
+
+            if (self.isDebugMainScreen) {
+                self.bentoNativeMaskView.hidden = YES;
+                simNatPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(natCardF, CGRectInset(closeF, -6.0, -6.0))) {
+                    simNatPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                }
+                [simNatPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [simNatPane updateFrame:natCardF];
+            } else {
+                simNatPane.view.hidden = YES;
+                self.bentoNativeMaskView.hidden = NO;
+                self.bentoNativeMaskView.frame = natHalf;
+                CGRect localCutout = CGRectOffset(natCardF, -natHalf.origin.x, -natHalf.origin.y);
+                UIBezierPath *outerPath = [UIBezierPath bezierPathWithRect:self.bentoNativeMaskView.bounds];
+                UIBezierPath *cutoutPath = [UIBezierPath bezierPathWithRoundedRect:localCutout cornerRadius:cornerR];
+                [outerPath appendPath:cutoutPath];
+                self.bentoNativeSpandrelLayer.frame = self.bentoNativeMaskView.bounds;
+                self.bentoNativeSpandrelLayer.path = outerPath.CGPath;
+                self.bentoNativeBorderLayer.frame = self.bentoNativeMaskView.bounds;
+                self.bentoNativeBorderLayer.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(localCutout, 0.6, 0.6) cornerRadius:cornerR].CGPath;
+            }
+
+            // Top Stacked Card (Slot A)
+            if (CPSIsWidgetSlotKind(self.slotAKind)) {
+                topUIPane.view.hidden = YES;
+                self.widgetCardA.hidden = NO;
+                self.widgetCardA.widgetKind = self.slotAKind;
+                self.widgetCardA.infoFieldMask = self.activeInfoFieldMask;
+                self.widgetCardA.frame = topCardF;
+                [self.widgetCardA refreshContentNow];
+            } else {
+                self.widgetCardA.hidden = YES;
+                topUIPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(topCardF, CGRectInset(closeF, -6.0, -6.0))) {
+                    topUIPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                }
+                [topUIPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [topUIPane updateFrame:topCardF];
+            }
+
+            // Bottom Stacked Card (Slot B)
+            if (CPSIsWidgetSlotKind(self.slotBKind)) {
+                self.bottomPane.view.hidden = YES;
+                self.widgetCardB.hidden = NO;
+                self.widgetCardB.widgetKind = self.slotBKind;
+                self.widgetCardB.infoFieldMask = self.activeInfoFieldMask;
+                self.widgetCardB.frame = botCardF;
+                [self.widgetCardB refreshContentNow];
+            } else {
+                self.widgetCardB.hidden = YES;
+                self.bottomPane.view.hidden = NO;
+                [self.bottomPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [self.bottomPane updateFrame:botCardF];
+            }
         } else if (isHybrid) {
             self.cinemaFullscreenActive = NO;
             self.cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
 
+            CGRect uiRect = self.hybridNativeOnRight ? leftF : rightF;
+            CGRect natRect = self.hybridNativeOnRight ? rightF : leftF;
+            CPSPaneController *uiPane = self.hybridNativeOnRight ? self.leftPane : self.rightPane;
+            CPSPaneController *natPane = self.hybridNativeOnRight ? self.rightPane : self.leftPane;
+
             if (self.isDebugMainScreen) {
-                // Simulator Hybrid: render BOTH panes side-by-side (one with CarPlay gốc role + green "+ Thêm App CarPlay gốc", one with UI Phone role + blue "+ Thêm App UI Phone")
-                self.leftPane.view.hidden = NO;
-                self.rightPane.view.hidden = NO;
-                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
-                    self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                natPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(natRect, CGRectInset(closeF, -6.0, -6.0))) {
+                    natPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
                 }
-                [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
-                [self.leftPane updateFrame:leftF];
-                [self.rightPane updateFrame:rightF];
-            } else if (self.hybridNativeOnRight) {
-                // Real CarPlay Hybrid (swapped): UI Phone Left (0pt seam), Native CarPlay Right
-                self.leftPane.view.hidden = NO;
-                self.rightPane.view.hidden = YES;
-                [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
-                [self.leftPane updateFrame:leftF];
+                [natPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [natPane updateFrame:natRect];
             } else {
-                // Real CarPlay Hybrid (default): Native CarPlay Left, UI Phone Right (0pt seam)
-                self.leftPane.view.hidden = YES;
-                self.rightPane.view.hidden = NO;
-                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
-                    self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                natPane.view.hidden = YES;
+            }
+
+            if (CPSIsWidgetSlotKind(self.slotAKind)) {
+                uiPane.view.hidden = YES;
+                self.bentoBackdropView.hidden = NO;
+                self.bentoBackdropView.frame = uiRect;
+                self.widgetCardA.hidden = NO;
+                self.widgetCardA.widgetKind = self.slotAKind;
+                self.widgetCardA.infoFieldMask = self.activeInfoFieldMask;
+                self.widgetCardA.frame = CGRectInset(uiRect, 4.0, 4.0);
+                [self.widgetCardA refreshContentNow];
+            } else {
+                self.widgetCardA.hidden = YES;
+                uiPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(uiRect, CGRectInset(closeF, -6.0, -6.0))) {
+                    uiPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
                 }
-                [self.rightPane updateFrame:rightF];
+                [uiPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [uiPane updateFrame:uiRect];
             }
         } else {
-            // Dual Split (both UI Phone, 100% flush edge-to-edge at splitX with 0pt gap!)
+            // Dual Split (Left = Slot A, Right = Slot B; each can be UI Phone App OR Sapphire Info/Music Widget)
             self.cinemaFullscreenActive = NO;
             self.cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
-            self.leftPane.view.hidden = NO;
-            self.rightPane.view.hidden = NO;
 
-            if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
-                self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+            if (CPSIsWidgetSlotKind(self.slotAKind)) {
+                self.leftPane.view.hidden = YES;
+                self.widgetCardA.hidden = NO;
+                self.widgetCardA.widgetKind = self.slotAKind;
+                self.widgetCardA.infoFieldMask = self.activeInfoFieldMask;
+                self.widgetCardA.frame = CGRectInset(leftF, 4.0, 4.0);
+                [self.widgetCardA refreshContentNow];
+            } else {
+                self.widgetCardA.hidden = YES;
+                self.leftPane.view.hidden = NO;
+                [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                [self.leftPane updateFrame:leftF];
             }
-            [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
-            [self.leftPane updateFrame:leftF];
-            [self.rightPane updateFrame:rightF];
+
+            if (CPSIsWidgetSlotKind(self.slotBKind)) {
+                self.rightPane.view.hidden = YES;
+                self.widgetCardB.hidden = NO;
+                self.widgetCardB.widgetKind = self.slotBKind;
+                self.widgetCardB.infoFieldMask = self.activeInfoFieldMask;
+                self.widgetCardB.frame = CGRectInset(rightF, 4.0, 4.0);
+                [self.widgetCardB refreshContentNow];
+            } else {
+                self.widgetCardB.hidden = YES;
+                self.rightPane.view.hidden = NO;
+                if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
+                    self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
+                }
+                [self.rightPane updateFrame:rightF];
+            }
         }
 
         // Floating Native CarPlay Switch App button at top-right of the Native CarPlay half on real CarPlay
         self.nativeSwitchButton.hidden = !showNativeSwitch;
         if (showNativeSwitch) {
-            CGRect natRect = self.hybridNativeOnRight ? rightF : leftF;
+            CGRect natRect = nativeOverlayRect;
             BOOL compactBtn = (MIN(natRect.size.width, natRect.size.height) < 260.0);
             CGFloat btnSz = compactBtn ? 26.0 : 30.0;
             CGFloat inset = compactBtn ? 5.0 : 6.0;
@@ -922,7 +1183,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         // Centered "+ Thêm App CarPlay gốc" pill on real CarPlay when Native CarPlay half is empty
         self.nativeEmptyAddButton.hidden = !showNativeEmptyAdd;
         if (showNativeEmptyAdd) {
-            CGRect natRect = self.hybridNativeOnRight ? rightF : leftF;
+            CGRect natRect = nativeOverlayRect;
             CGFloat addW = MIN(MAX(152.0, natRect.size.width - 28.0), 202.0);
             CGFloat addH = 38.0;
             self.nativeEmptyAddButton.frame = CGRectMake(round(CGRectGetMidX(natRect) - addW * 0.5),
@@ -937,7 +1198,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.nativeEmptyAddButton.userInteractionEnabled = NO;
         }
 
-        // Slim Auto-Hiding Floating Divider + Integrated ⇄ Swap Button (overlays splitX; 0pt gap when hidden!)
+        // Slim Auto-Hiding Floating Divider + Integrated ⇄ Swap Button
         self.dividerView.hidden = !showDivider;
         self.dividerSwapButton.hidden = !showDivider;
         if (showDivider) {
@@ -973,7 +1234,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             self.dividerSwapButton.userInteractionEnabled = NO;
         }
 
-        // Top-center "Bố cục" pill button & floating glass menu (Hybrid / Chia đôi / 1 Màn)
+        // Top-center "Bố cục" pill button & 2-row floating glass menu:
+        // Row 1: [ Hybrid | Chia đôi | 1 Màn ]
+        // Row 2: [ ★ Mẫu 1 | ★ Mẫu 2 | ★ Mẫu 3 ]
         BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
         self.layoutButton.hidden = !showLayoutBtn;
         self.layoutButton.alpha = (showLayoutBtn && self.chromeControlsVisible) ? 1.0 : 0.0;
@@ -988,20 +1251,46 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.layoutButton.titleLabel.font = [UIFont systemFontOfSize:(compactLayoutBtn ? 10.0 : 11.0) weight:UIFontWeightBold];
 
         self.layoutMenuBackdrop.frame = self.canvasView.bounds;
-        CGFloat menuW = MIN(MAX(222.0, usable.size.width - 12.0), 296.0);
-        CGFloat menuH = 46.0;
+        NSArray<CPSFavoritePreset *> *presets = prefs.favoritePresets ?: @[];
+        NSInteger pCount = MIN((NSInteger)presets.count, kCPSMaxFavoritePresets);
+        CGFloat btnInset = 6.0;
+        CGFloat btnGap = 5.0;
+        CGFloat rowH = 34.0;
+        CGFloat menuW = MIN(MAX(236.0, usable.size.width - 12.0), (pCount > 0) ? 336.0 : 296.0);
+        CGFloat menuH = (pCount > 0) ? (btnInset + rowH + 9.0 + rowH + btnInset) : (btnInset + rowH + btnInset);
         CGFloat menuX = round(CGRectGetMidX(self.layoutButton.frame) - menuW * 0.5);
         menuX = MIN(MAX(menuX, usable.origin.x + 6.0), MAX(usable.origin.x + 6.0, CGRectGetMaxX(usable) - menuW - 6.0));
         CGFloat menuY = CGRectGetMaxY(self.layoutButton.frame) + 6.0;
         self.layoutMenuView.frame = CGRectMake(menuX, menuY, menuW, menuH);
         self.layoutMenuBlur.frame = self.layoutMenuView.bounds;
-        CGFloat btnInset = 6.0;
-        CGFloat btnGap = 5.0;
+
         CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap * 2.0) / 3.0);
-        CGFloat optH = menuH - btnInset * 2.0;
-        self.layoutHybridBtn.frame = CGRectMake(btnInset, btnInset, optW, optH);
-        self.layoutDualBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, optH);
-        self.layoutSingleBtn.frame = CGRectMake(btnInset + (optW + btnGap) * 2.0, btnInset, optW, optH);
+        self.layoutHybridBtn.frame = CGRectMake(btnInset, btnInset, optW, rowH);
+        self.layoutDualBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, rowH);
+        self.layoutSingleBtn.frame = CGRectMake(btnInset + (optW + btnGap) * 2.0, btnInset, optW, rowH);
+
+        self.layoutMenuRowDivider.hidden = (pCount == 0);
+        if (pCount > 0) {
+            CGFloat divY = btnInset + rowH + 4.0;
+            self.layoutMenuRowDivider.frame = CGRectMake(btnInset + 4.0, divY, menuW - (btnInset + 4.0) * 2.0, 1.0);
+            CGFloat row2Y = divY + 5.0;
+            CGFloat pBtnW = floor((menuW - btnInset * 2.0 - btnGap * (CGFloat)(pCount - 1)) / (CGFloat)pCount);
+            for (NSInteger i = 0; i < kCPSMaxFavoritePresets; i++) {
+                UIButton *pBtn = self.presetMenuButtons[(NSUInteger)i];
+                if (i < pCount) {
+                    CPSFavoritePreset *p = presets[(NSUInteger)i];
+                    pBtn.hidden = NO;
+                    [pBtn setTitle:[NSString stringWithFormat:@" %@", p.name ?: @"Mẫu"] forState:UIControlStateNormal];
+                    pBtn.frame = CGRectMake(btnInset + (pBtnW + btnGap) * (CGFloat)i, row2Y, pBtnW, rowH);
+                } else {
+                    pBtn.hidden = YES;
+                }
+            }
+        } else {
+            for (UIButton *pBtn in self.presetMenuButtons) {
+                pBtn.hidden = YES;
+            }
+        }
         [self updateLayoutMenuSelectionStyles];
 
         // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
@@ -1048,7 +1337,14 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Panes -> Divider & Swap & NativeSwitch -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        // Z-ordering: Backdrop/Mask -> Panes & Widget Cards -> Divider & Swap & NativeSwitch -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        if (!self.bentoNativeMaskView.hidden) [self.canvasView bringSubviewToFront:self.bentoNativeMaskView];
+        if (!self.bentoBackdropView.hidden) [self.canvasView bringSubviewToFront:self.bentoBackdropView];
+        if (!self.leftPane.view.hidden) [self.canvasView bringSubviewToFront:self.leftPane.view];
+        if (!self.rightPane.view.hidden) [self.canvasView bringSubviewToFront:self.rightPane.view];
+        if (!self.bottomPane.view.hidden) [self.canvasView bringSubviewToFront:self.bottomPane.view];
+        if (!self.widgetCardA.hidden) [self.canvasView bringSubviewToFront:self.widgetCardA];
+        if (!self.widgetCardB.hidden) [self.canvasView bringSubviewToFront:self.widgetCardB];
         if (showDivider) {
             [self.canvasView bringSubviewToFront:self.dividerView];
             [self.canvasView bringSubviewToFront:self.dividerSwapButton];
@@ -1100,9 +1396,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 - (void)setChromeControlsVisible:(BOOL)visible animated:(BOOL)animated {
     _chromeControlsVisible = visible;
     BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
-    BOOL isDualOrHybrid = (self.layoutMode == CPSLayoutModeHybridLeftNative || self.layoutMode == CPSLayoutModeDualSplit);
-    BOOL showDivider = (isDualOrHybrid && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
-    BOOL showNativeBtn = (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+    BOOL hasNativeHalf = (self.layoutMode == CPSLayoutModeHybridLeftNative || self.layoutMode == CPSLayoutModeBento3);
+    BOOL hasSplitDiv = (hasNativeHalf || self.layoutMode == CPSLayoutModeDualSplit);
+    BOOL showDivider = (hasSplitDiv && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
+    BOOL showNativeBtn = (hasNativeHalf && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
     BOOL divVis = showDivider && (visible || self.isDraggingDivider);
 
     self.layoutButton.userInteractionEnabled = (showLayoutBtn && visible);
@@ -1133,6 +1430,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
     [self.leftPane setChromeHidden:!visible animated:animated];
     [self.rightPane setChromeHidden:!visible animated:animated];
+    [self.bottomPane setChromeHidden:!visible animated:animated];
+    [self.widgetCardA setChromeHidden:!visible animated:animated];
+    [self.widgetCardB setChromeHidden:!visible animated:animated];
 }
 
 - (void)scheduleChromeAutoHideAfter:(NSTimeInterval)delay {
@@ -1249,8 +1549,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self hideKeyboard];
     [self.dockView stopTimers];
     [self.trafficHUDView stopTimers];
+    [self.widgetCardA stopTimers];
+    [self.widgetCardB stopTimers];
     [self.leftPane teardown];
     [self.rightPane teardown];
+    [self.bottomPane teardown];
     self.nativeWindow.hidden = YES;
     self.nativeWindow = nil;
 }
@@ -1273,12 +1576,13 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)updateLayoutMenuSelectionStyles {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
-    BOOL isHybridActive = (self.layoutMode == CPSLayoutModeHybridLeftNative) ||
-                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative);
-    BOOL isDualActive   = (self.layoutMode == CPSLayoutModeDualSplit) ||
-                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeDualSplit);
-    BOOL isSingleActive = (self.layoutMode == CPSLayoutModeSingle) ||
-                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeSingle);
+    BOOL presetActive = (self.activePresetIndex >= 0 && !self.unifiedHomeVisible && self.layoutMode != CPSLayoutModeOff);
+    BOOL isHybridActive = !presetActive && ((self.layoutMode == CPSLayoutModeHybridLeftNative) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative));
+    BOOL isDualActive   = !presetActive && ((self.layoutMode == CPSLayoutModeDualSplit) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeDualSplit));
+    BOOL isSingleActive = !presetActive && ((self.layoutMode == CPSLayoutModeSingle) ||
+                          (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeSingle));
 
     if (isHybridActive) {
         self.layoutHybridBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.72 blue:0.48 alpha:0.92];
@@ -1310,6 +1614,25 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.layoutSingleBtn.tintColor = [UIColor colorWithRed:0.42 green:0.74 blue:1.0 alpha:0.95];
     }
 
+    for (NSInteger i = 0; i < (NSInteger)self.presetMenuButtons.count; i++) {
+        UIButton *pBtn = self.presetMenuButtons[(NSUInteger)i];
+        if (pBtn.hidden) continue;
+        BOOL selected = (presetActive && self.activePresetIndex == i);
+        if (selected) {
+            pBtn.backgroundColor = [UIColor colorWithRed:0.10 green:0.44 blue:0.88 alpha:0.96];
+            pBtn.layer.borderWidth = 1.0;
+            pBtn.layer.borderColor = [UIColor colorWithRed:0.46 green:0.82 blue:1.0 alpha:0.92].CGColor;
+            [pBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            pBtn.tintColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.32 alpha:1.0];
+        } else {
+            pBtn.backgroundColor = [UIColor colorWithRed:0.08 green:0.16 blue:0.30 alpha:0.78];
+            pBtn.layer.borderWidth = 0.8;
+            pBtn.layer.borderColor = [UIColor colorWithRed:0.28 green:0.60 blue:0.98 alpha:0.40].CGColor;
+            [pBtn setTitleColor:[UIColor colorWithWhite:0.92 alpha:0.96] forState:UIControlStateNormal];
+            pBtn.tintColor = [UIColor colorWithRed:0.98 green:0.78 blue:0.24 alpha:0.96];
+        }
+    }
+
     if (self.layoutMenuVisible) {
         self.layoutButton.backgroundColor = [UIColor colorWithRed:0.09 green:0.20 blue:0.28 alpha:0.94];
         self.layoutButton.layer.borderColor = [UIColor colorWithRed:0.36 green:0.94 blue:0.74 alpha:0.95].CGColor;
@@ -1336,7 +1659,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.dockAutoHideTimer = nil;
     self.layoutMenuVisible = YES;
     [self setChromeControlsVisible:YES animated:NO];
-    [self updateLayoutMenuSelectionStyles];
+    [self relayoutAnimated:NO];
     self.layoutMenuBackdrop.hidden = NO;
     self.layoutMenuView.hidden = NO;
     [self.canvasView bringSubviewToFront:self.layoutMenuBackdrop];
@@ -1400,6 +1723,14 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
+- (void)handleSelectPresetButton:(UIButton *)sender {
+    NSInteger idx = sender.tag;
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectFavoritePresetAtIndex:)]) {
+        [self.delegate splitRootWindow:self didSelectFavoritePresetAtIndex:idx];
+    }
+}
+
 - (void)presentAppPickerForTarget:(CPSPickerTarget)target {
     [self dismissLayoutMenu];
     [self.chromeAutoHideTimer invalidate];
@@ -1410,7 +1741,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     self.appPickerView.nativeCarPlayBundleIDs = self.nativeCarPlayBundleIDs;
     self.appPickerView.hybridNativeOnRight = self.hybridNativeOnRight;
     self.appPickerView.allowSwapAction = (self.layoutMode == CPSLayoutModeHybridLeftNative ||
-                                          self.layoutMode == CPSLayoutModeDualSplit);
+                                          self.layoutMode == CPSLayoutModeDualSplit ||
+                                          self.layoutMode == CPSLayoutModeBento3);
+    self.appPickerView.allowWidgetCards = (target != CPSPickerTargetHybridNative && target != CPSPickerTargetFull);
     self.appPickerView.filterMode = (target == CPSPickerTargetHybridNative)
         ? CPSAppPickerFilterNativeCarPlay
         : CPSAppPickerFilterUIPhone;
@@ -1437,7 +1770,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (!self.cinemaFullscreenActive) {
         self.layoutButton.hidden = NO;
     }
-    if (self.layoutMode == CPSLayoutModeHybridLeftNative && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive) {
+    BOOL hasNativeHalf = (self.layoutMode == CPSLayoutModeHybridLeftNative || self.layoutMode == CPSLayoutModeBento3);
+    if (hasNativeHalf && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive) {
         self.nativeSwitchButton.hidden = NO;
         self.nativeEmptyAddButton.hidden = self.nativeCarPlayShowingApp;
     }
@@ -1532,19 +1866,20 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (usable.size.width <= 1.0) return;
 
     CGPoint loc = [pan locationInView:self.canvasView];
-    CGFloat ratio = MIN(MAX((loc.x - usable.origin.x) / usable.size.width, 0.25), 0.75);
+    CGFloat ratio = MIN(MAX((loc.x - usable.origin.x) / usable.size.width, 0.30), 0.72);
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         self.isDraggingDivider = NO;
-        CGFloat snaps[] = {0.40, 0.50, 0.60, 0.70};
+        CGFloat snaps[] = {0.40, 0.50, 0.58, 0.65};
         CGFloat best = ratio;
-        CGFloat bestDist = 0.055;
+        CGFloat bestDist = 0.045;
         for (int i = 0; i < 4; i++) {
             CGFloat dist = fabs(ratio - snaps[i]);
             if (dist < bestDist) { bestDist = dist; best = snaps[i]; }
         }
         self.leftPane.liveDragPreview = NO;
         self.rightPane.liveDragPreview = NO;
+        self.bottomPane.liveDragPreview = NO;
         self.splitRatio = best;
         [self relayoutAnimated:YES];
         [self scheduleChromeAutoHideAfter:4.0];
@@ -1557,6 +1892,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         self.chromeAutoHideTimer = nil;
         self.leftPane.liveDragPreview = YES;
         self.rightPane.liveDragPreview = YES;
+        self.bottomPane.liveDragPreview = YES;
         self.splitRatio = ratio;
         [self relayoutAnimated:NO];
     }
@@ -1566,12 +1902,37 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self handleDividerSwapTap];
 }
 
+#pragma mark - CPSBentoWidgetCardViewDelegate
+
+- (void)bentoWidgetCardDidInteract:(__unused CPSBentoWidgetCardView *)cardView {
+    [self handleAnyScreenTouch];
+}
+
+- (void)bentoWidgetCardDidTapSwitchSlot:(CPSBentoWidgetCardView *)cardView {
+    CPSPickerTarget target = CPSPickerTargetBentoTop;
+    if (self.layoutMode == CPSLayoutModeBento3) {
+        target = (cardView.slotTag == 2) ? CPSPickerTargetBentoBottom : CPSPickerTargetBentoTop;
+    } else if (self.layoutMode == CPSLayoutModeHybridLeftNative) {
+        target = CPSPickerTargetHybridRight;
+    } else {
+        target = (cardView.slotTag == 2) ? CPSPickerTargetRight : CPSPickerTargetLeft;
+    }
+    [self presentAppPickerForTarget:target];
+}
+
 #pragma mark - CPSAppPickerViewDelegate
 
 - (void)appPicker:(CPSAppPickerView *)picker didSelectBundleID:(NSString *)bid displayName:(NSString *)name target:(CPSPickerTarget)target {
     [self dismissAppPicker];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectBundleID:displayName:target:)]) {
         [self.delegate splitRootWindow:self didSelectBundleID:bid displayName:name target:target];
+    }
+}
+
+- (void)appPicker:(CPSAppPickerView *)picker didSelectWidgetKind:(CPSPresetSlotKind)widgetKind target:(CPSPickerTarget)target {
+    [self dismissAppPicker];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectWidgetKind:target:)]) {
+        [self.delegate splitRootWindow:self didSelectWidgetKind:widgetKind target:target];
     }
 }
 

@@ -3,6 +3,38 @@
 #import "CPSCommon.h"
 #import "CPSQCVNSignRenderer.h"
 
+#define kCPSMaxFavoritePresets 3
+
+@interface CPSFavoritePreset : NSObject <NSCopying>
+
+@property (nonatomic, copy) NSString *presetID;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, assign) CPSPresetLayoutStyle style;       // Hybrid / Dual / Bento3
+@property (nonatomic, assign) CGFloat splitRatio;               // 0.35 .. 0.72 (default 0.58 for Bento3, 0.50 otherwise)
+@property (nonatomic, assign) CGFloat bentoTopRatio;            // 0.35 .. 0.65 (default 0.53)
+@property (nonatomic, assign) BOOL primaryOnRight;              // NO = Large/Left pane on Left, YES = on Right
+@property (nonatomic, assign) BOOL autoHideDock;                // YES by default for Bento3
+
+@property (nonatomic, assign) CPSPresetSlotKind slotPrimaryKind;
+@property (nonatomic, copy) NSString *primaryBundleID;
+
+@property (nonatomic, assign) CPSPresetSlotKind slotSecondaryKind;
+@property (nonatomic, copy) NSString *secondaryBundleID;
+
+@property (nonatomic, assign) CPSPresetSlotKind slotTertiaryKind;
+@property (nonatomic, copy) NSString *tertiaryBundleID;
+
+@property (nonatomic, assign) uint32_t infoFieldMask;           // CPSInfoFieldMask (default kCPSInfoFieldMaskAll)
+
++ (instancetype)defaultBentoSamplePreset;
++ (instancetype)newEmptyPresetWithIndex:(NSInteger)index;
++ (instancetype)presetFromDictionary:(NSDictionary *)dict;
+- (NSDictionary *)dictionaryRepresentation;
+- (void)sanitizeInPlace;
+- (NSString *)shortStyleTitle;
+
+@end
+
 @interface CPSPreferences : NSObject
 
 + (instancetype)sharedInstance;
@@ -18,6 +50,11 @@
 - (BOOL)hasCustomContentScaleForBundleID:(NSString *)bundleID;
 - (void)setCustomContentScale:(CGFloat)scale forBundleID:(NSString *)bundleID; // <= 0 clears custom override
 - (void)resetAllPerAppContentScales;
+
+// Favorite Presets (Up to 3 user-customizable presets: Hybrid / Dual / Bento 3-Pane)
+@property (nonatomic, copy) NSArray<CPSFavoritePreset *> *favoritePresets;
+@property (nonatomic, assign) NSInteger autoLaunchPresetIndex;       // -1 = Trang chủ, 0..2 = Mẫu 1..3
+- (void)saveFavoritePresets:(NSArray<CPSFavoritePreset *> *)presets;
 
 // Core Split & Layout (Optimized defaults for iPhone 11 / 11 Pro Max)
 @property (nonatomic, assign) BOOL enabled;                          // YES

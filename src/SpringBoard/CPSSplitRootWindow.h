@@ -8,6 +8,7 @@
 #import "CPSOnCarKeyboardView.h"
 #import "CPSCustomDockView.h"
 #import "CPSTrafficHUDView.h"
+#import "CPSBentoWidgetCardView.h"
 
 @class CPSSplitRootWindow;
 
@@ -18,6 +19,10 @@
       didSelectBundleID:(NSString *)bundleID
             displayName:(NSString *)displayName
                  target:(CPSPickerTarget)target;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window
+    didSelectWidgetKind:(CPSPresetSlotKind)widgetKind
+                 target:(CPSPickerTarget)target;
+- (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectFavoritePresetAtIndex:(NSInteger)presetIndex;
 - (void)splitRootWindowDidRequestExitSplit:(CPSSplitRootWindow *)window;
 - (void)splitRootWindowDidRequestKillBackgroundMaps:(CPSSplitRootWindow *)window;
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSetCinemaFullscreen:(BOOL)fullscreen;
@@ -41,25 +46,35 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didChangeCarPlayDockInsets:(UIEdgeInsets)insets;
 @end
 
-@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSUnifiedHomeViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate>
+@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSUnifiedHomeViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate, CPSBentoWidgetCardViewDelegate>
 
 @property (nonatomic, weak) id<CPSSplitRootWindowDelegate> delegate;
 @property (nonatomic, strong, readonly) UIWindow *nativeWindow;
 @property (nonatomic, assign, readonly) BOOL isDebugMainScreen;
 
 @property (nonatomic, assign) CPSLayoutMode layoutMode;
-@property (nonatomic, assign) BOOL hybridNativeOnRight; // NO: Native CarPlay Left + UI Phone Right; YES: UI Phone Left + Native CarPlay Right
+@property (nonatomic, assign) BOOL hybridNativeOnRight; // NO: Native CarPlay Left + UI/Bento Right; YES: UI/Bento Left + Native CarPlay Right
 @property (nonatomic, assign) BOOL nativeCarPlayShowingApp;
 @property (nonatomic, assign) BOOL unifiedHomeVisible;
 @property (nonatomic, assign) BOOL cinemaFullscreenActive;
 @property (nonatomic, assign) CPSCinemaZoomMode cinemaZoomMode;
 @property (nonatomic, assign) CGFloat splitRatio;       // 0.25 .. 0.75
+@property (nonatomic, assign) CGFloat bentoTopRatio;    // 0.35 .. 0.65 (default 0.53)
+@property (nonatomic, assign) NSInteger activePresetIndex; // -1 = none, 0..2 = Mẫu 1..3
+@property (nonatomic, assign) BOOL presetAutoHideDock;
+@property (nonatomic, assign) CPSPresetSlotKind slotAKind; // BentoTop / Hybrid UI / Dual Left
+@property (nonatomic, assign) CPSPresetSlotKind slotBKind; // BentoBottom / Dual Right
+@property (nonatomic, assign) uint32_t activeInfoFieldMask;
+
 @property (nonatomic, assign) CGRect carContentFrame;   // exact CarPlay area excluding native CarPlay Dock
 @property (nonatomic, assign) CGRect carFullBounds;     // full visible CarPlay area (used in Cinema Fullscreen)
 @property (nonatomic, assign) BOOL dockOnRight;
 
 @property (nonatomic, strong, readonly) CPSPaneController *leftPane;
 @property (nonatomic, strong, readonly) CPSPaneController *rightPane;
+@property (nonatomic, strong, readonly) CPSPaneController *bottomPane;
+@property (nonatomic, strong, readonly) CPSBentoWidgetCardView *widgetCardA;
+@property (nonatomic, strong, readonly) CPSBentoWidgetCardView *widgetCardB;
 @property (nonatomic, strong, readonly) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readonly) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readonly) CPSOnCarKeyboardView *keyboardView;

@@ -15,6 +15,66 @@
     __weak typeof(self) weakSelf = self;
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
 
+    // Section 0: Mẫu Yêu Thích (Tối đa 3 mẫu — Bento 3 Ô / Hybrid / Chia đôi)
+    CPSSettingRow *managePresetsRow = [CPSSettingRow modalRow:@"Quản lý & Tạo Mẫu yêu thích"
+                                                       symbol:@"star.fill"
+                                                         tint:[UIColor systemYellowColor]
+                                                       detail:^NSString * {
+        NSUInteger c = [CPSPreferences sharedInstance].favoritePresets.count;
+        return [NSString stringWithFormat:@"%lu / %d mẫu", (unsigned long)c, kCPSMaxFavoritePresets];
+    } onTap:^{
+        CPSPresentOLEDModal(weakSelf, [[CPSFavoritePresetsListController alloc] init]);
+    }];
+
+    CPSSettingRow *autoLaunchPresetRow = [CPSSettingRow modalRow:@"Tự mở khi kết nối CarPlay"
+                                                          symbol:@"bolt.car.fill"
+                                                            tint:CPSOLEDEmerald()
+                                                          detail:^NSString * {
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        NSInteger idx = p.autoLaunchPresetIndex;
+        if (idx >= 0 && idx < (NSInteger)p.favoritePresets.count) {
+            CPSFavoritePreset *fp = p.favoritePresets[(NSUInteger)idx];
+            return [NSString stringWithFormat:@"★ %@", fp.name ?: @"Mẫu"];
+        }
+        return @"Trang chủ";
+    } onTap:^{
+        CPSDisplayTabController *ss = weakSelf;
+        if (!ss) return;
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        [p reload];
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Tự mở khi kết nối CarPlay"
+                                                                    message:@"Chọn giao diện tự động mở ngay khi cắm CarPlay."
+                                                             preferredStyle:UIAlertControllerStyleActionSheet];
+        ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        NSString *homeTitle = (p.autoLaunchPresetIndex < 0) ? @"✓ Không (Trang chủ ứng dụng)" : @"Không (Trang chủ ứng dụng)";
+        [ac addAction:[UIAlertAction actionWithTitle:homeTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            [[CPSPreferences sharedInstance] updateValue:@(-1) forKey:@"autoLaunchPresetIndex"];
+            [ss rebuildSections];
+            [ss.tableView reloadData];
+        }]];
+        NSArray<CPSFavoritePreset *> *list = p.favoritePresets ?: @[];
+        for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
+            CPSFavoritePreset *fp = list[(NSUInteger)i];
+            NSString *prefix = (p.autoLaunchPresetIndex == i) ? @"✓ " : @"";
+            NSString *t = [NSString stringWithFormat:@"%@★ %@ (%@)", prefix, fp.name ?: @"Mẫu", [fp shortStyleTitle]];
+            [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                [[CPSPreferences sharedInstance] updateValue:@(i) forKey:@"autoLaunchPresetIndex"];
+                [ss rebuildSections];
+                [ss.tableView reloadData];
+            }]];
+        }
+        [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+        if (ac.popoverPresentationController) {
+            ac.popoverPresentationController.sourceView = ss.view;
+            ac.popoverPresentationController.sourceRect = CGRectMake(ss.view.bounds.size.width * 0.5, 160.0, 1.0, 1.0);
+        }
+        [ss presentViewController:ac animated:YES completion:nil];
+    }];
+
+    CPSSettingSection *presetSec = [CPSSettingSection sectionWithHeader:@"MẪU YÊU THÍCH (TỐI ĐA 3 MẪU)"
+                                                                 footer:@"Tạo tối đa 3 mẫu bố cục cá nhân (Bento 3 Ô, Hybrid hoặc Chia đôi), tự do gắn app, Thẻ Thông Tin (Giờ, Âm lịch, Thời tiết, Nhiệt độ iPhone) và Thẻ Nhạc. Gọi nhanh trực tiếp trong nút Bố cục trên màn hình xe."
+                                                                   rows:@[managePresetsRow, autoLaunchPresetRow]];
+
     // Section 1: Bố cục Chia Đôi CarPlay
     CPSSettingRow *modeRow = [CPSSettingRow segmentRow:@"Chế độ chia mặc định"
                                                 titles:@[@"Hybrid (Nhẹ RAM)", @"Dual 2 App"]
@@ -144,7 +204,7 @@
                                                                 rows:@[simRow]];
 
     (void)prefs;
-    self.sections = @[splitSec, dockSec, simSec];
+    self.sections = @[presetSec, splitSec, dockSec, simSec];
 }
 
 @end

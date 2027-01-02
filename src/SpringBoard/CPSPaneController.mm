@@ -142,8 +142,15 @@
 
 - (void)updateFrame:(CGRect)frame {
     self.view.frame = frame;
-    self.view.layer.cornerRadius = 0.0;
-    self.view.layer.borderWidth = 0.0;
+    if (self.bentoCardStyle) {
+        self.view.layer.cornerRadius = 14.0;
+        self.view.layer.cornerCurve = kCACornerCurveContinuous;
+        self.view.layer.borderWidth = 1.2;
+        self.view.layer.borderColor = [UIColor colorWithRed:0.20 green:0.54 blue:0.98 alpha:0.55].CGColor;
+    } else {
+        self.view.layer.cornerRadius = 0.0;
+        self.view.layer.borderWidth = 0.0;
+    }
 
     CGFloat w = frame.size.width;
     CGFloat h = frame.size.height;
@@ -221,9 +228,15 @@
         self.pickAppButton.layer.borderColor = [UIColor colorWithRed:0.46 green:0.80 blue:1.0 alpha:0.72].CGColor;
         [self.pickAppButton setTitle:@"+ Thêm App UI Phone" forState:UIControlStateNormal];
         if (!self.bundleIdentifier.length) {
-            self.statusLabel.text = self.hybridMode
-                ? @"Ô UI Phone đang trống"
-                : ((self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống");
+            if (self.side == CPSPaneSideBottom) {
+                self.statusLabel.text = @"Ô Dưới đang trống";
+            } else if (self.bentoCardStyle) {
+                self.statusLabel.text = @"Ô Trên đang trống";
+            } else {
+                self.statusLabel.text = self.hybridMode
+                    ? @"Ô UI Phone đang trống"
+                    : ((self.side == CPSPaneSideLeft) ? @"Ô Trái đang trống" : @"Ô Phải đang trống");
+            }
         }
     }
 }

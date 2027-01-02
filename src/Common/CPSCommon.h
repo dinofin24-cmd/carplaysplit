@@ -11,7 +11,7 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.5.7"
+#define kCPSVersionString @"0.5.8"
 
 // ============================================================================
 // Rootless-safe Paths & Localhost IPC Ports
@@ -45,13 +45,37 @@
 typedef NS_ENUM(NSInteger, CPSLayoutMode) {
     CPSLayoutModeOff = 0,               // Floating controls / HUD only; pass-through to native CarPlay
     CPSLayoutModeSingle = 1,            // Single Phone App (with optional Cinema Full-Screen)
-    CPSLayoutModeDualSplit = 2,         // Dual Split: Phone App Left + Phone App Right
-    CPSLayoutModeHybridLeftNative = 3   // Hybrid Split: Native CarPlay Left (pass-through) + Phone App Right
+    CPSLayoutModeDualSplit = 2,         // Dual Split: Left UI/Widget + Right UI/Widget
+    CPSLayoutModeHybridLeftNative = 3,  // Hybrid Split: Native CarPlay + UI App / Widget
+    CPSLayoutModeBento3 = 4             // Bento 3-Pane: Large Native CarPlay + 2 Stacked Frosted Sapphire Cards
 };
+
+typedef NS_ENUM(NSInteger, CPSPresetLayoutStyle) {
+    CPSPresetLayoutStyleHybrid = 0,     // 2 Ô: CarPlay gốc + App UI Phone / Thẻ tiện ích
+    CPSPresetLayoutStyleDual = 1,       // 2 Ô: Chia đôi 2 App UI Phone / Thẻ tiện ích
+    CPSPresetLayoutStyleBento3 = 2      // 3 Ô Bento: 1 Ô lớn CarPlay gốc + 2 Ô xếp dọc bên cạnh
+};
+
+typedef NS_ENUM(NSInteger, CPSPresetSlotKind) {
+    CPSPresetSlotNativeApp = 0,         // App CarPlay gốc
+    CPSPresetSlotUIPhoneApp = 1,        // App UI Phone
+    CPSPresetSlotInfoWidget = 2,        // Thẻ Thông Tin (Giờ, Dương/Âm lịch, Thời tiết, Nhiệt độ iPhone)
+    CPSPresetSlotMusicWidget = 3        // Thẻ Nhạc (Now Playing + Điều khiển phát nhạc)
+};
+
+typedef NS_OPTIONS(uint32_t, CPSInfoFieldMask) {
+    CPSInfoFieldClock24h     = (1u << 0),
+    CPSInfoFieldSolarDate    = (1u << 1),
+    CPSInfoFieldLunarDate    = (1u << 2),
+    CPSInfoFieldWeather      = (1u << 3),
+    CPSInfoFieldPhoneThermal = (1u << 4),
+};
+static const uint32_t kCPSInfoFieldMaskAll = 0x1Fu;
 
 typedef NS_ENUM(NSInteger, CPSPaneSide) {
     CPSPaneSideLeft = 0,
-    CPSPaneSideRight = 1
+    CPSPaneSideRight = 1,
+    CPSPaneSideBottom = 2
 };
 
 typedef NS_ENUM(NSInteger, CPSScalingMode) {

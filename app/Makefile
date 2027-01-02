@@ -13,6 +13,7 @@ CarPlaySplit_FILES = \
 	CPSAppModals.mm \
 	CPSTabControllers.mm \
 	../src/Common/CPSPreferences.mm \
+	../src/Common/CPSLunarCalendar.mm \
 	../src/Common/CPSQCVNSignRenderer.mm \
 	../src/Common/CPSLogger.mm \
 	../src/Common/CPSRuntimeInspector.mm

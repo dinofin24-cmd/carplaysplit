@@ -33,6 +33,7 @@
 @property (nonatomic, assign) BOOL singleScreenMode;
 @property (nonatomic, assign) BOOL hybridMode;
 @property (nonatomic, assign) BOOL hybridNativeRole;
+@property (nonatomic, assign) BOOL bentoCardStyle;
 @property (nonatomic, assign) BOOL liveDragPreview;
 @property (nonatomic, assign) CGFloat topRightButtonExtraRightInset;
 

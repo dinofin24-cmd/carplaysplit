@@ -2,6 +2,7 @@
 #import "CPSPreferences.h"
 #import "CPSLogger.h"
 #import "CPSTrafficHUDView.h"
+#import "CPSBentoWidgetCardView.h"
 
 @interface CPSIPCBridge ()
 @property (nonatomic, assign) int listenFD;
@@ -444,6 +445,13 @@ static CGRect CPSParseRectString(NSString *s) {
                                                            alertsSpec:alertsSpec];
             }
         });
+        return;
+    }
+
+    if ([cmd isEqualToString:@"GPS_LOC"] && parts.count >= 3) {
+        double lat = [parts[1] doubleValue];
+        double lon = [parts[2] doubleValue];
+        [[CPSWeatherService sharedInstance] updateCoordinateLatitude:lat longitude:lon];
         return;
     }
 }

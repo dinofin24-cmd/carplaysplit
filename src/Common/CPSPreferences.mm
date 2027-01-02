@@ -1,5 +1,190 @@
 #import "CPSPreferences.h"
 
+@implementation CPSFavoritePreset
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _presetID = [[NSUUID UUID] UUIDString];
+        _name = @"Mẫu Bento";
+        _style = CPSPresetLayoutStyleBento3;
+        _splitRatio = 0.58;
+        _bentoTopRatio = 0.53;
+        _primaryOnRight = NO;
+        _autoHideDock = YES;
+        _slotPrimaryKind = CPSPresetSlotNativeApp;
+        _primaryBundleID = @"com.google.Maps";
+        _slotSecondaryKind = CPSPresetSlotInfoWidget;
+        _secondaryBundleID = @"";
+        _slotTertiaryKind = CPSPresetSlotMusicWidget;
+        _tertiaryBundleID = @"";
+        _infoFieldMask = kCPSInfoFieldMaskAll;
+    }
+    return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    CPSFavoritePreset *c = [[[self class] allocWithZone:zone] init];
+    c.presetID = self.presetID;
+    c.name = self.name;
+    c.style = self.style;
+    c.splitRatio = self.splitRatio;
+    c.bentoTopRatio = self.bentoTopRatio;
+    c.primaryOnRight = self.primaryOnRight;
+    c.autoHideDock = self.autoHideDock;
+    c.slotPrimaryKind = self.slotPrimaryKind;
+    c.primaryBundleID = self.primaryBundleID;
+    c.slotSecondaryKind = self.slotSecondaryKind;
+    c.secondaryBundleID = self.secondaryBundleID;
+    c.slotTertiaryKind = self.slotTertiaryKind;
+    c.tertiaryBundleID = self.tertiaryBundleID;
+    c.infoFieldMask = self.infoFieldMask;
+    return c;
+}
+
++ (instancetype)defaultBentoSamplePreset {
+    CPSFavoritePreset *p = [[CPSFavoritePreset alloc] init];
+    p.presetID = @"default-bento-1";
+    p.name = @"Mẫu Bento";
+    p.style = CPSPresetLayoutStyleBento3;
+    p.splitRatio = 0.58;
+    p.bentoTopRatio = 0.53;
+    p.primaryOnRight = NO;
+    p.autoHideDock = YES;
+    p.slotPrimaryKind = CPSPresetSlotNativeApp;
+    p.primaryBundleID = @"com.google.Maps";
+    p.slotSecondaryKind = CPSPresetSlotInfoWidget;
+    p.secondaryBundleID = @"";
+    p.slotTertiaryKind = CPSPresetSlotMusicWidget;
+    p.tertiaryBundleID = @"";
+    p.infoFieldMask = kCPSInfoFieldMaskAll;
+    return p;
+}
+
++ (instancetype)newEmptyPresetWithIndex:(NSInteger)index {
+    CPSFavoritePreset *p = [[CPSFavoritePreset alloc] init];
+    p.presetID = [[NSUUID UUID] UUIDString];
+    p.name = [NSString stringWithFormat:@"Mẫu %ld", (long)MAX(1, index)];
+    p.style = CPSPresetLayoutStyleBento3;
+    p.splitRatio = 0.58;
+    p.bentoTopRatio = 0.53;
+    p.primaryOnRight = NO;
+    p.autoHideDock = YES;
+    p.slotPrimaryKind = CPSPresetSlotNativeApp;
+    p.primaryBundleID = @"com.google.Maps";
+    p.slotSecondaryKind = CPSPresetSlotInfoWidget;
+    p.secondaryBundleID = @"";
+    p.slotTertiaryKind = CPSPresetSlotMusicWidget;
+    p.tertiaryBundleID = @"";
+    p.infoFieldMask = kCPSInfoFieldMaskAll;
+    return p;
+}
+
+- (void)sanitizeInPlace {
+    if (!self.presetID.length) self.presetID = [[NSUUID UUID] UUIDString];
+    NSString *trimmed = [self.name ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmed.length) trimmed = @"Mẫu yêu thích";
+    if (trimmed.length > 22) trimmed = [trimmed substringToIndex:22];
+    self.name = trimmed;
+
+    if (self.style < CPSPresetLayoutStyleHybrid || self.style > CPSPresetLayoutStyleBento3) {
+        self.style = CPSPresetLayoutStyleBento3;
+    }
+    self.splitRatio = MIN(MAX(self.splitRatio, 0.35), 0.72);
+    self.bentoTopRatio = MIN(MAX(self.bentoTopRatio, 0.35), 0.65);
+
+    if (self.style == CPSPresetLayoutStyleBento3 || self.style == CPSPresetLayoutStyleHybrid) {
+        self.slotPrimaryKind = CPSPresetSlotNativeApp;
+    } else {
+        // Dual split: no native CarPlay slot
+        if (self.slotPrimaryKind == CPSPresetSlotNativeApp) {
+            self.slotPrimaryKind = CPSPresetSlotUIPhoneApp;
+        }
+    }
+    if (self.slotSecondaryKind == CPSPresetSlotNativeApp ||
+        self.slotSecondaryKind > CPSPresetSlotMusicWidget) {
+        self.slotSecondaryKind = CPSPresetSlotUIPhoneApp;
+    }
+    if (self.slotTertiaryKind == CPSPresetSlotNativeApp ||
+        self.slotTertiaryKind > CPSPresetSlotMusicWidget) {
+        self.slotTertiaryKind = CPSPresetSlotMusicWidget;
+    }
+
+    if (!self.primaryBundleID) self.primaryBundleID = @"";
+    if (!self.secondaryBundleID) self.secondaryBundleID = @"";
+    if (!self.tertiaryBundleID) self.tertiaryBundleID = @"";
+
+    // Prevent hosting the exact same UI Phone app scene in two panes simultaneously
+    if (self.style == CPSPresetLayoutStyleDual &&
+        self.slotPrimaryKind == CPSPresetSlotUIPhoneApp &&
+        self.slotSecondaryKind == CPSPresetSlotUIPhoneApp &&
+        self.primaryBundleID.length > 0 &&
+        [self.primaryBundleID.lowercaseString isEqualToString:self.secondaryBundleID.lowercaseString]) {
+        self.secondaryBundleID = @"";
+    }
+    if (self.style == CPSPresetLayoutStyleBento3 &&
+        self.slotSecondaryKind == CPSPresetSlotUIPhoneApp &&
+        self.slotTertiaryKind == CPSPresetSlotUIPhoneApp &&
+        self.secondaryBundleID.length > 0 &&
+        [self.secondaryBundleID.lowercaseString isEqualToString:self.tertiaryBundleID.lowercaseString]) {
+        self.tertiaryBundleID = @"";
+    }
+
+    self.infoFieldMask = (self.infoFieldMask & kCPSInfoFieldMaskAll);
+}
+
++ (instancetype)presetFromDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:[NSDictionary class]]) return nil;
+    CPSFavoritePreset *p = [[CPSFavoritePreset alloc] init];
+    if ([dict[@"presetID"] isKindOfClass:[NSString class]]) p.presetID = dict[@"presetID"];
+    if ([dict[@"name"] isKindOfClass:[NSString class]]) p.name = dict[@"name"];
+    if (dict[@"style"] != nil) p.style = (CPSPresetLayoutStyle)[dict[@"style"] integerValue];
+    if (dict[@"splitRatio"] != nil) p.splitRatio = [dict[@"splitRatio"] doubleValue];
+    if (dict[@"bentoTopRatio"] != nil) p.bentoTopRatio = [dict[@"bentoTopRatio"] doubleValue];
+    if (dict[@"primaryOnRight"] != nil) p.primaryOnRight = [dict[@"primaryOnRight"] boolValue];
+    if (dict[@"autoHideDock"] != nil) p.autoHideDock = [dict[@"autoHideDock"] boolValue];
+    if (dict[@"slotPrimaryKind"] != nil) p.slotPrimaryKind = (CPSPresetSlotKind)[dict[@"slotPrimaryKind"] integerValue];
+    if ([dict[@"primaryBundleID"] isKindOfClass:[NSString class]]) p.primaryBundleID = dict[@"primaryBundleID"];
+    if (dict[@"slotSecondaryKind"] != nil) p.slotSecondaryKind = (CPSPresetSlotKind)[dict[@"slotSecondaryKind"] integerValue];
+    if ([dict[@"secondaryBundleID"] isKindOfClass:[NSString class]]) p.secondaryBundleID = dict[@"secondaryBundleID"];
+    if (dict[@"slotTertiaryKind"] != nil) p.slotTertiaryKind = (CPSPresetSlotKind)[dict[@"slotTertiaryKind"] integerValue];
+    if ([dict[@"tertiaryBundleID"] isKindOfClass:[NSString class]]) p.tertiaryBundleID = dict[@"tertiaryBundleID"];
+    if (dict[@"infoFieldMask"] != nil) p.infoFieldMask = [dict[@"infoFieldMask"] unsignedIntValue];
+    [p sanitizeInPlace];
+    return p;
+}
+
+- (NSDictionary *)dictionaryRepresentation {
+    [self sanitizeInPlace];
+    return @{
+        @"presetID": self.presetID ?: @"",
+        @"name": self.name ?: @"Mẫu yêu thích",
+        @"style": @(self.style),
+        @"splitRatio": @(self.splitRatio),
+        @"bentoTopRatio": @(self.bentoTopRatio),
+        @"primaryOnRight": @(self.primaryOnRight),
+        @"autoHideDock": @(self.autoHideDock),
+        @"slotPrimaryKind": @(self.slotPrimaryKind),
+        @"primaryBundleID": self.primaryBundleID ?: @"",
+        @"slotSecondaryKind": @(self.slotSecondaryKind),
+        @"secondaryBundleID": self.secondaryBundleID ?: @"",
+        @"slotTertiaryKind": @(self.slotTertiaryKind),
+        @"tertiaryBundleID": self.tertiaryBundleID ?: @"",
+        @"infoFieldMask": @(self.infoFieldMask & kCPSInfoFieldMaskAll)
+    };
+}
+
+- (NSString *)shortStyleTitle {
+    switch (self.style) {
+        case CPSPresetLayoutStyleHybrid: return @"Hybrid 2 Ô";
+        case CPSPresetLayoutStyleDual:   return @"Chia đôi 2 Ô";
+        case CPSPresetLayoutStyleBento3: return @"Bento 3 Ô";
+    }
+    return @"Bento 3 Ô";
+}
+
+@end
+
 @implementation CPSPreferences
 
 + (instancetype)sharedInstance {
@@ -30,6 +215,9 @@
     _defaultLeftBundleID = @"com.google.ios.youtube";
     _defaultRightBundleID = @"com.google.Maps";
     _preferredCinemaBundleID = @"com.google.ios.youtube";
+
+    _favoritePresets = @[ [CPSFavoritePreset defaultBentoSamplePreset] ];
+    _autoLaunchPresetIndex = -1;
 
     // iPhone 11 Pro Max (@3x OLED + 4GB RAM) recommended defaults
     _gpu3xThermalCapEnabled = YES;
@@ -104,6 +292,30 @@
         if ([d[@"defaultRightBundleID"] isKindOfClass:[NSString class]]) _defaultRightBundleID = d[@"defaultRightBundleID"];
         if ([d[@"preferredCinemaBundleID"] isKindOfClass:[NSString class]]) _preferredCinemaBundleID = d[@"preferredCinemaBundleID"];
 
+        if ([d[@"favoritePresets"] isKindOfClass:[NSArray class]]) {
+            NSMutableArray<CPSFavoritePreset *> *parsed = [NSMutableArray array];
+            for (id item in (NSArray *)d[@"favoritePresets"]) {
+                CPSFavoritePreset *p = [CPSFavoritePreset presetFromDictionary:item];
+                if (p) {
+                    [parsed addObject:p];
+                    if (parsed.count >= kCPSMaxFavoritePresets) break;
+                }
+            }
+            _favoritePresets = [parsed copy];
+        } else {
+            _favoritePresets = @[ [CPSFavoritePreset defaultBentoSamplePreset] ];
+        }
+        if (d[@"autoLaunchPresetIndex"] != nil) {
+            NSInteger idx = [d[@"autoLaunchPresetIndex"] integerValue];
+            if (idx >= 0 && idx < (NSInteger)_favoritePresets.count) {
+                _autoLaunchPresetIndex = idx;
+            } else {
+                _autoLaunchPresetIndex = -1;
+            }
+        } else {
+            _autoLaunchPresetIndex = -1;
+        }
+
         if (d[@"gpu3xThermalCapEnabled"] != nil) _gpu3xThermalCapEnabled = [d[@"gpu3xThermalCapEnabled"] boolValue];
         if (d[@"deepMapFreezeEnabled"] != nil) _deepMapFreezeEnabled = [d[@"deepMapFreezeEnabled"] boolValue];
         if (d[@"oledPostLockGPUUnblank"] != nil) _oledPostLockGPUUnblank = [d[@"oledPostLockGPUUnblank"] boolValue];
@@ -167,6 +379,15 @@
 
 - (NSDictionary *)dictionaryRepresentation {
     @synchronized (self) {
+        NSMutableArray<NSDictionary *> *presetDicts = [NSMutableArray array];
+        for (CPSFavoritePreset *p in (self.favoritePresets ?: @[])) {
+            if ([p isKindOfClass:[CPSFavoritePreset class]]) {
+                [presetDicts addObject:[p dictionaryRepresentation]];
+                if (presetDicts.count >= kCPSMaxFavoritePresets) break;
+            }
+        }
+        NSInteger safeAutoIdx = (self.autoLaunchPresetIndex >= 0 && self.autoLaunchPresetIndex < (NSInteger)presetDicts.count)
+                              ? self.autoLaunchPresetIndex : -1;
         return @{
             @"enabled": @(self.enabled),
             @"defaultLayoutMode": @(self.defaultLayoutMode),
@@ -177,6 +398,8 @@
             @"defaultLeftBundleID": self.defaultLeftBundleID ?: @"com.google.ios.youtube",
             @"defaultRightBundleID": self.defaultRightBundleID ?: @"com.google.Maps",
             @"preferredCinemaBundleID": self.preferredCinemaBundleID ?: @"com.google.ios.youtube",
+            @"favoritePresets": presetDicts,
+            @"autoLaunchPresetIndex": @(safeAutoIdx),
             @"gpu3xThermalCapEnabled": @(self.gpu3xThermalCapEnabled),
             @"deepMapFreezeEnabled": @(self.deepMapFreezeEnabled),
             @"oledPostLockGPUUnblank": @(self.oledPostLockGPUUnblank),
@@ -205,6 +428,25 @@
             @"excludedBundleIDs": self.excludedBundleIDs ?: @[]
         };
     }
+}
+
+- (void)saveFavoritePresets:(NSArray<CPSFavoritePreset *> *)presets {
+    @synchronized (self) {
+        NSMutableArray<CPSFavoritePreset *> *clean = [NSMutableArray array];
+        for (CPSFavoritePreset *p in (presets ?: @[])) {
+            if ([p isKindOfClass:[CPSFavoritePreset class]]) {
+                CPSFavoritePreset *c = [p copy];
+                [c sanitizeInPlace];
+                [clean addObject:c];
+                if (clean.count >= kCPSMaxFavoritePresets) break;
+            }
+        }
+        self.favoritePresets = [clean copy];
+        if (self.autoLaunchPresetIndex >= (NSInteger)clean.count) {
+            self.autoLaunchPresetIndex = -1;
+        }
+    }
+    [self save];
 }
 
 - (void)save {
