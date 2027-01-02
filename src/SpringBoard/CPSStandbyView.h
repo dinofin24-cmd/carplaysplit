@@ -19,6 +19,10 @@
 
 @property (nonatomic, weak) id<CPSStandbyViewDelegate> delegate;
 
+/// Pure geometry helper returning the exact bottom-right Entertainment card frame in superview coordinates
+/// without forcing a synchronous layoutIfNeeded pass during animated transitions.
++ (CGRect)rightBottomSlotFrameForStandbyFrame:(CGRect)standbyFrame;
+
 /// Frame (in this view's superview coordinate space) reserved for the bottom-right Entertainment card
 /// (either Music Now Playing widgetCardB or UI Phone bottomPane).
 @property (nonatomic, assign, readonly) CGRect rightBottomSlotFrameInSuperview;

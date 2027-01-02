@@ -1015,11 +1015,9 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
             self.rightPane.view.hidden = YES;
 
             self.standbyView.frame = usable;
-            [self.standbyView setNeedsLayout];
-            [self.standbyView layoutIfNeeded];
 
             if (!self.unifiedHomeVisible) {
-                CGRect botSlotF = self.standbyView.rightBottomSlotFrameInSuperview;
+                CGRect botSlotF = [CPSStandbyView rightBottomSlotFrameForStandbyFrame:usable];
                 if (CPSIsWidgetSlotKind(self.slotBKind)) {
                     self.bottomPane.view.hidden = YES;
                     self.widgetCardB.hidden = NO;

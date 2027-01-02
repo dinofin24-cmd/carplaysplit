@@ -670,9 +670,35 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     }
 }
 
++ (CGRect)rightBottomSlotFrameForStandbyFrame:(CGRect)standbyFrame {
+    CGRect b = CGRectMake(0, 0, standbyFrame.size.width, standbyFrame.size.height);
+    if (b.size.width < 120.0 || b.size.height < 100.0) return CGRectZero;
+    CGFloat pad = (b.size.height < 310.0) ? 6.0 : 8.0;
+    CGFloat colGap = (b.size.height < 310.0) ? 7.0 : 10.0;
+    CGFloat innerW = b.size.width - pad * 2.0 - colGap;
+    CGFloat innerH = b.size.height - pad * 2.0;
+    CGFloat leftW = round(innerW * 0.53);
+    CGFloat rightW = MAX(120.0, innerW - leftW);
+    CGFloat rightX = pad + leftW + colGap;
+    BOOL compact = (innerH < 300.0);
+    CGFloat vGap = compact ? 6.0 : 8.0;
+    CGFloat weatherH = round((innerH - vGap) * 0.57);
+    CGFloat bottomH = MAX(72.0, innerH - vGap - weatherH);
+    CGRect localBottomF = CGRectMake(rightX, pad + weatherH + vGap, rightW, bottomH);
+    return CGRectOffset(localBottomF, standbyFrame.origin.x, standbyFrame.origin.y);
+}
+
 #pragma mark - Timers & Live Data Refresh
 
 - (void)setActiveVisible:(BOOL)visible {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf setActiveVisible:visible];
+        });
+        return;
+    }
+    if (_activeVisible == visible) return;
     _activeVisible = visible;
     if (visible) {
         [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
@@ -702,6 +728,13 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 }
 
 - (void)refreshNow {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshNow];
+        });
+        return;
+    }
     [self refreshClockAndBattery];
     [self refreshWeatherCard];
 }
@@ -773,6 +806,14 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 }
 
 - (void)handleWeatherUpdatedNotification {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleWeatherUpdatedNotification];
+        });
+        return;
+    }
+    if (self.hidden || !self.window) return;
     [self refreshWeatherCard];
 }
 

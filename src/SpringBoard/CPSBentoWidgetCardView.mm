@@ -864,6 +864,13 @@ enum {
 }
 
 - (void)handleMediaRemoteNotification:(__unused NSNotification *)note {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshNowPlayingState];
+        });
+        return;
+    }
     [self refreshNowPlayingState];
 }
 
@@ -1120,9 +1127,9 @@ enum {
         [self addGestureRecognizer:tap];
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-        [nc addObserver:self selector:@selector(refreshContentNow) name:kCPSWeatherDidUpdateNotification object:nil];
-        [nc addObserver:self selector:@selector(refreshContentNow) name:kCPSNowPlayingDidUpdateNotification object:nil];
-        [nc addObserver:self selector:@selector(refreshContentNow) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(handleExternalContentNotification:) name:kCPSWeatherDidUpdateNotification object:nil];
+        [nc addObserver:self selector:@selector(handleExternalContentNotification:) name:kCPSNowPlayingDidUpdateNotification object:nil];
+        [nc addObserver:self selector:@selector(handleExternalContentNotification:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
 
         [self applyModeVisibility];
         [self refreshContentNow];
@@ -1401,7 +1408,26 @@ static NSString *CPSFormatMMSS(NSTimeInterval secs) {
     return [NSString stringWithFormat:@"%02ld:%02ld", (long)m, (long)s];
 }
 
+- (void)handleExternalContentNotification:(__unused NSNotification *)note {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleExternalContentNotification:nil];
+        });
+        return;
+    }
+    if (self.hidden || !self.window) return;
+    [self refreshContentNow];
+}
+
 - (void)refreshContentNow {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshContentNow];
+        });
+        return;
+    }
     if (self.widgetKind == CPSPresetSlotMusicWidget) {
         [self refreshMusicValues];
     } else {

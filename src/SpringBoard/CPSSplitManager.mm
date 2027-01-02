@@ -77,11 +77,20 @@
     __weak typeof(self) weakSelf = self;
     static int tokPrefs = 0, tokDbgToggle = 0, tokDbgOff = 0, tokKillMaps = 0, tokHUDDemo = 0;
 
+    static NSString *sLastHomeAppConfigSig = nil;
     notify_register_dispatch(kCPSDarwinPrefsChanged, &tokPrefs, dispatch_get_main_queue(), ^(__unused int t) {
-        [[CPSPreferences sharedInstance] reload];
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        [p reload];
         [weakSelf handleCarPlayConnectionChanged];
         [weakSelf.rootWindow reloadDockAndHUDFromPreferences];
-        [weakSelf.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:weakSelf.nativeCarPlayBundleIDs];
+        NSString *homeSig = [NSString stringWithFormat:@"%@|%@|%@",
+                             [p.carPlayHiddenBundleIDs componentsJoinedByString:@","] ?: @"",
+                             [p.carPlayAppOrderBundleIDs componentsJoinedByString:@","] ?: @"",
+                             [p.excludedBundleIDs componentsJoinedByString:@","] ?: @""];
+        if (!sLastHomeAppConfigSig || ![sLastHomeAppConfigSig isEqualToString:homeSig]) {
+            sLastHomeAppConfigSig = [homeSig copy];
+            [weakSelf.rootWindow reloadUnifiedHomeAppsWithNativeBundleIDs:weakSelf.nativeCarPlayBundleIDs];
+        }
         [weakSelf syncAllClientStates];
     });
     // EXCLUSIVELY this button notification has permission to open the CarPlay Simulator

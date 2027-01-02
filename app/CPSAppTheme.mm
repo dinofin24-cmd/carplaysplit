@@ -527,6 +527,13 @@ static UIImage *CPSMakeRoundedSymbolBadge(NSString *symbolName, UIColor *tint) {
 }
 
 - (void)handleInternalPrefsUpdate {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleInternalPrefsUpdate];
+        });
+        return;
+    }
     [[CPSPreferences sharedInstance] reload];
     [self rebuildSections];
     [self.tableView reloadData];
