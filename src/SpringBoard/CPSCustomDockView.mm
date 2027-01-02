@@ -12,7 +12,7 @@
 @end
 
 @interface CPSCustomDockView ()
-@property (nonatomic, strong) UIVisualEffectView *blurBg;
+@property (nonatomic, strong) UIView *blurBg;
 @property (nonatomic, strong) UILabel *timeLabel;
 @property (nonatomic, strong) UILabel *solarDateLabel;
 @property (nonatomic, strong) UILabel *lunarDateLabel;
@@ -53,7 +53,10 @@
         self.layer.borderWidth = 1.0;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 
-        _blurBg = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        // Lightweight OLED frosted glass (eliminates continuous 60fps CABackdropLayer Gaussian blur pass over live maps)
+        _blurBg = [[UIView alloc] initWithFrame:CGRectZero];
+        _blurBg.backgroundColor = [UIColor colorWithRed:0.045 green:0.070 blue:0.115 alpha:0.86];
+        _blurBg.userInteractionEnabled = NO;
         [self addSubview:_blurBg];
 
         // 1. 24h Clock
@@ -177,13 +180,7 @@
 #pragma mark - App Resolution & Icons
 
 static UIImage *CPSDockIconForBundleID(NSString *bid) {
-    if (!bid.length) return nil;
-    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-    if ([[UIImage class] respondsToSelector:iconSel]) {
-        return ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)(
-            [UIImage class], iconSel, bid, 2, [UIScreen mainScreen].scale);
-    }
-    return nil;
+    return CPSCachedAppIconForBundleID(bid);
 }
 
 - (void)reloadPinnedAppsFromPreferences {

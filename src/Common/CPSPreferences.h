@@ -124,3 +124,6 @@
 - (void)updateCachedNativeCarPlayBundleIDsSilently:(NSSet<NSString *> *)bundleIDs;
 
 @end
+
+UIImage *CPSCachedAppIconForBundleID(NSString *bundleID);
+void CPSPurgeCachedAppIcons(void);

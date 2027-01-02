@@ -385,7 +385,7 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
                         CPSSafeInvokeVoid1(s, @"setDisplayConfiguration:", mainDisp);
                         BOOL ytIPadCold = ([self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"] &&
                                            [CPSPreferences sharedInstance].youtubeIPad2ColEnabled);
-                        CGRect coldRect = ytIPadCold ? CGRectMake(0, 0, 1066, 600) : CGRectMake(0, 0, 375, 560);
+                        CGRect coldRect = ytIPadCold ? CGRectMake(0, 0, 960, 540) : CGRectMake(0, 0, 375, 560);
                         [CPSSceneHost applyProtectedSettings:s
                                                  targetFrame:coldRect
                                                  orientation:UIInterfaceOrientationPortrait];
@@ -722,13 +722,15 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     BOOL isYouTube = [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
     BOOL isYouTubeIPad = (self.youtubeIPad2ColMode && isYouTube);
 
+    CGFloat thermalAreaMult = ([NSProcessInfo processInfo].thermalState >= NSProcessInfoThermalStateSerious) ? 0.82 : 1.0;
+
     if (self.cinemaFullscreen && W >= H) {
         // 1-Screen Full-Screen Cinema mode: exact screen aspect + user scale + cinema zoom
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 640000.0 : 880000.0;
-        CGFloat lh = round(500.0 - t * 240.0); // 500 (50%) -> 380 (100%) -> 260 (150%)
+        CGFloat maxArea = (prefs.gpu3xThermalCapEnabled ? 540000.0 : 740000.0) * thermalAreaMult;
+        CGFloat lh = round(480.0 - t * 220.0); // 480 (50%) -> 370 (100%) -> 260 (150%)
         CGFloat lw = round(lh * aspect);
-        if (isYouTubeIPad && lw < 1024.0) {
-            lw = 1024.0;
+        if (isYouTubeIPad && lw < 960.0) {
+            lw = 960.0;
             lh = MAX(220.0, round(lw / MAX(aspect, 0.25)));
         }
         if (lw * lh > maxArea) {
@@ -744,16 +746,16 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
         applyOrient = UIInterfaceOrientationPortrait;
     } else if (isYouTubeIPad && self.singleScreenPane && aspect >= 1.65) {
         // Tailored 1-Screen YouTube iPad mode for wide / ultra-wide car displays (e.g. 775x291 = 2.67:1):
-        //   Mode 1 (Watch 2-Col): 1066x600 true iPad Watch -> Col 1 = Full-height exact 16:9 video, Col 2 = Scrollable Up Next list!
-        //   Mode 2 (Video Fullscreen []): stays 1066x600 (exact 16:9) centered at full height (0ms lag, instant return to 2-Col!)
-        //   Mode 0 (Home / Browse / Search): Full-height iPad grid fitting 100% of W x H with zero clipping!
+        //   Mode 1 (Watch 2-Col): 960x540 true iPad Watch (exact 16:9, saves ~19% @3x VRAM vs 1066x600!)
+        //   Mode 2 (Video Fullscreen []): stays 960x540 (exact 16:9) centered at full height (0ms lag, instant return to 2-Col!)
+        //   Mode 0 (Home / Browse / Search): Full-height iPad grid capped at <= 1120pt width (~38% less @3x VRAM!)
         if (self.youtubeWatchMode == 1) {
-            CGFloat lw = 1066.0;
-            CGFloat lh = 600.0;
+            CGFloat lw = 960.0;
+            CGFloat lh = 540.0;
             CGFloat s = W / lw;
             CGFloat cropTop = 0.0;
 
-            if (self.youtubeWatchWinSize.width >= 880.0 && self.youtubeWatchPlayerRect.size.height >= 160.0) {
+            if (self.youtubeWatchWinSize.width >= 820.0 && self.youtubeWatchPlayerRect.size.height >= 150.0) {
                 CGFloat py = self.youtubeWatchPlayerRect.origin.y;
                 CGFloat ph = self.youtubeWatchPlayerRect.size.height;
                 cropTop = MAX(0.0, py - 4.0);
@@ -773,8 +775,8 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
             desiredRightScrollInset = MAX(0.0, ceil(lh - cropTop - visibleH + 28.0));
             applyOrient = UIInterfaceOrientationPortrait;
         } else if (self.youtubeWatchMode == 2) {
-            CGFloat lw = 1066.0;
-            CGFloat lh = 600.0;
+            CGFloat lw = 960.0;
+            CGFloat lh = 540.0;
             CGFloat s = MIN(W / lw, H / lh);
             logicalSize = CGSizeMake(lw, lh);
             effScaleX = s;
@@ -783,11 +785,11 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
             desiredRightScrollInset = 0.0;
             applyOrient = UIInterfaceOrientationPortrait;
         } else {
-            CGFloat maxArea = prefs.gpu3xThermalCapEnabled ? 740000.0 : 980000.0;
+            CGFloat maxArea = (prefs.gpu3xThermalCapEnabled ? 540000.0 : 700000.0) * thermalAreaMult;
             CGFloat safeAspect = MAX(aspect, 0.25);
             CGFloat lwCap = floor(sqrt(maxArea * safeAspect));
-            CGFloat lwMin = MIN(920.0, lwCap);
-            CGFloat lwMax = MIN(1420.0, lwCap);
+            CGFloat lwMin = MIN(840.0, lwCap);
+            CGFloat lwMax = MIN(1120.0, lwCap);
             if (lwMax < lwMin) lwMax = lwMin;
 
             CGFloat lw = round(lwMax * pow(MAX(lwMin, 1.0) / MAX(lwMax, 1.0), t));
@@ -807,13 +809,13 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
         }
     } else if (isYouTubeIPad) {
         // Hybrid / Dual Split / Portrait YouTube iPad mode: full-height edge-to-edge iPad grid
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled
-            ? (self.dualSplitPane ? 480000.0 : 580000.0)
-            : (self.dualSplitPane ? 780000.0 : 960000.0);
+        CGFloat maxArea = (prefs.gpu3xThermalCapEnabled
+            ? (self.dualSplitPane ? 400000.0 : 480000.0)
+            : (self.dualSplitPane ? 620000.0 : 760000.0)) * thermalAreaMult;
         CGFloat safeAspect = MAX(aspect, 0.25);
         CGFloat lwCap = floor(sqrt(maxArea * safeAspect));
-        CGFloat lwMin = MIN(620.0, lwCap);
-        CGFloat lwMax = MIN(1024.0, lwCap);
+        CGFloat lwMin = MIN(600.0, lwCap);
+        CGFloat lwMax = MIN(920.0, lwCap);
         if (lwMax < lwMin) lwMax = lwMin;
 
         CGFloat lw = round(lwMax * pow(MAX(lwMin, 1.0) / MAX(lwMax, 1.0), t));
@@ -831,9 +833,9 @@ static NSMapTable<id, CPSActiveSceneSnapshot *> *CPSActiveSceneRegistry(void) {
     } else if (scalingMode == CPSScalingModeNativeResize) {
         // True direct-ratio UI Phone Scaling (50% .. 150%) with exact pane aspect ratio & 4GB RAM @3x VRAM ceiling:
         // 50% -> ~0.50-0.60x (small/dense), 100% -> 1.00x (native density), 150% -> ~1.35-1.50x (big driving UI)
-        CGFloat maxArea = prefs.gpu3xThermalCapEnabled
-            ? (self.dualSplitPane ? 400000.0 : 520000.0)
-            : (self.dualSplitPane ? 640000.0 : 880000.0);
+        CGFloat maxArea = (prefs.gpu3xThermalCapEnabled
+            ? (self.dualSplitPane ? 340000.0 : 460000.0)
+            : (self.dualSplitPane ? 540000.0 : 740000.0)) * thermalAreaMult;
 
         CGFloat lw = round(W / userScale);
         CGFloat lh = round(H / userScale);

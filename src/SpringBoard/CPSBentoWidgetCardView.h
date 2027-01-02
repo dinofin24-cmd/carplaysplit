@@ -7,6 +7,7 @@
 
 extern NSString * const kCPSWeatherDidUpdateNotification;
 UIImage *CPSRenderWeatherGraphic(NSInteger wmoCode, BOOL isDay, CGSize size);
+void CPSPurgeBentoGraphicCaches(void);
 
 @interface CPSWeatherService : NSObject
 

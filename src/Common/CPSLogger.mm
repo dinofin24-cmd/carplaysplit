@@ -31,37 +31,70 @@ static BOOL CPSIsSpringBoardProcess(void) {
     return isSB;
 }
 
+static NSMutableArray<NSString *> *gCPSPendingLogLines = nil;
+static NSUInteger gCPSPendingLogBytes = 0;
+static BOOL gCPSLogFlushScheduled = NO;
+static BOOL gCPSLogDirCreated = NO;
+
+static void CPSLogFlushPendingOnQueue(void) {
+    gCPSLogFlushScheduled = NO;
+    if (gCPSPendingLogLines.count == 0) return;
+
+    NSString *joined = [gCPSPendingLogLines componentsJoinedByString:@""];
+    [gCPSPendingLogLines removeAllObjects];
+    gCPSPendingLogBytes = 0;
+    if (!joined.length) return;
+
+    NSString *path = kCPSLogFilePath;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!gCPSLogDirCreated) {
+        NSString *dir = [path stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        gCPSLogDirCreated = YES;
+    }
+
+    // Cap log file size at ~256 KB so it never wastes flash storage
+    NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+    if ([attrs fileSize] > 256 * 1024) {
+        NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        if (old.length > 128 * 1024) {
+            NSString *tail = [old substringFromIndex:(old.length - 128 * 1024)];
+            [tail writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+    }
+
+    NSData *data = [joined dataUsingEncoding:NSUTF8StringEncoding];
+    if (![fm fileExistsAtPath:path]) {
+        [data writeToFile:path atomically:YES];
+    } else {
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (fh) {
+            @try {
+                [fh seekToEndOfFile];
+                [fh writeData:data];
+            } @catch (__unused NSException *e) {}
+            [fh closeFile];
+        }
+    }
+}
+
 void CPSLogAppendRawLine(NSString *line) {
     if (!line.length) return;
+    NSString *entry = [line hasSuffix:@"\n"] ? [line copy] : [line stringByAppendingString:@"\n"];
     dispatch_async(CPSLogQueue(), ^{
-        NSString *path = kCPSLogFilePath;
-        NSString *dir = [path stringByDeletingLastPathComponent];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-
-        // Cap log file size at ~256 KB so it never wastes flash storage
-        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-        if ([attrs fileSize] > 256 * 1024) {
-            NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-            if (old.length > 128 * 1024) {
-                NSString *tail = [old substringFromIndex:(old.length - 128 * 1024)];
-                [tail writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            }
+        if (!gCPSPendingLogLines) {
+            gCPSPendingLogLines = [NSMutableArray arrayWithCapacity:24];
         }
+        [gCPSPendingLogLines addObject:entry];
+        gCPSPendingLogBytes += entry.length;
 
-        NSString *entry = [line hasSuffix:@"\n"] ? line : [line stringByAppendingString:@"\n"];
-        NSData *data = [entry dataUsingEncoding:NSUTF8StringEncoding];
-        if (![fm fileExistsAtPath:path]) {
-            [data writeToFile:path atomically:YES];
-        } else {
-            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-            if (fh) {
-                @try {
-                    [fh seekToEndOfFile];
-                    [fh writeData:data];
-                } @catch (__unused NSException *e) {}
-                [fh closeFile];
-            }
+        if (gCPSPendingLogLines.count >= 16 || gCPSPendingLogBytes >= 4096) {
+            CPSLogFlushPendingOnQueue();
+        } else if (!gCPSLogFlushScheduled) {
+            gCPSLogFlushScheduled = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), CPSLogQueue(), ^{
+                CPSLogFlushPendingOnQueue();
+            });
         }
     });
 }
@@ -100,12 +133,17 @@ void CPSLogWrite(NSString *tag, NSString *format, ...) {
 }
 
 NSString *CPSLogReadAll(void) {
+    dispatch_sync(CPSLogQueue(), ^{
+        CPSLogFlushPendingOnQueue();
+    });
     NSString *content = [NSString stringWithContentsOfFile:kCPSLogFilePath encoding:NSUTF8StringEncoding error:nil];
     return content.length ? content : @"(Chưa có nhật ký CarPlaySplit.log)";
 }
 
 void CPSLogClear(void) {
     dispatch_sync(CPSLogQueue(), ^{
+        [gCPSPendingLogLines removeAllObjects];
+        gCPSPendingLogBytes = 0;
         [[NSFileManager defaultManager] removeItemAtPath:kCPSLogFilePath error:nil];
     });
 }

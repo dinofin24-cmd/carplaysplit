@@ -47,5 +47,6 @@ didSelectWidgetKind:(CPSPresetSlotKind)widgetKind
 @property (nonatomic, copy) NSSet<NSString *> *nativeCarPlayBundleIDs;
 
 - (void)reloadInstalledApps;
+- (void)clearTransientApps;
 
 @end

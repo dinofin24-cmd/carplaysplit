@@ -2,6 +2,7 @@
 #import "CPSPreferences.h"
 #import "CPSDisplayHelper.h"
 #import "CPSLogger.h"
+#import "CPSBentoWidgetCardView.h"
 #include <dlfcn.h>
 #include <signal.h>
 
@@ -15,6 +16,7 @@
 @property (nonatomic, assign) int carPlayActiveToken;
 @property (nonatomic, assign) int blankScreenToken;
 @property (nonatomic, strong) NSTimer *autoDimTimer;
+@property (nonatomic, strong) NSTimer *idleSuspendTimer;
 @property (nonatomic, assign) CGFloat savedBrightness;
 @property (nonatomic, assign) BOOL didAutoDim;
 @property (nonatomic, assign) CPSPaneSide lastFocusedSide;
@@ -73,6 +75,10 @@
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleMemoryWarning)
                                                  name:UIApplicationDidReceiveMemoryWarningNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleThermalStateChanged)
+                                                 name:NSProcessInfoThermalStateDidChangeNotification
                                                object:nil];
 
     __weak typeof(self) weakSelf = self;
@@ -441,6 +447,8 @@ static float (*CPSGetBacklightFn(void))(void) {
 
 - (void)destroyWindowAndCleanup {
     [self restoreAutoDimBrightnessIfNeeded];
+    [self.idleSuspendTimer invalidate];
+    self.idleSuspendTimer = nil;
     self.carPlayAppReportedShowingApp = NO;
     if (!self.rootWindow) return;
 
@@ -559,6 +567,56 @@ static BOOL CPSIsSystemCarPlaySceneBundleID(NSString *bid) {
     return (self.rootWindow != nil);
 }
 
+- (void)handleThermalStateChanged {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleThermalStateChanged];
+        });
+        return;
+    }
+    if (!self.rootWindow) return;
+    NSInteger level = (NSInteger)[NSProcessInfo processInfo].thermalState;
+    [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:[NSString stringWithFormat:@"THERMAL|%ld", (long)level]];
+    if (level >= NSProcessInfoThermalStateSerious) {
+        CPSLog(@"POWER", @"Thermal state=%ld -> stepping down client FPS & VRAM ceiling", (long)level);
+        [self.rootWindow relayoutAnimated:NO];
+    }
+}
+
+- (void)scheduleIdlePaneSuspendIfNeeded {
+    [self.idleSuspendTimer invalidate];
+    self.idleSuspendTimer = nil;
+    if (!self.rootWindow) return;
+
+    BOOL onHomeOrStandby = (self.rootWindow.unifiedHomeVisible || self.rootWindow.layoutMode == CPSLayoutModeOff);
+    if (!onHomeOrStandby) return;
+
+    BOOL hasHiddenPanes = (self.rootWindow.leftPane.bundleIdentifier.length > 0 ||
+                           self.rootWindow.rightPane.bundleIdentifier.length > 0 ||
+                           self.rootWindow.bottomPane.bundleIdentifier.length > 0);
+    if (!hasHiddenPanes) return;
+
+    __weak typeof(self) weakSelf = self;
+    self.idleSuspendTimer = [NSTimer scheduledTimerWithTimeInterval:30.0 repeats:NO block:^(__unused NSTimer *t) {
+        CPSSplitManager *ss = weakSelf;
+        if (!ss || !ss.rootWindow) return;
+        if (!ss.rootWindow.unifiedHomeVisible && ss.rootWindow.layoutMode != CPSLayoutModeOff) return;
+        BOOL toreAny = NO;
+        NSArray<CPSPaneController *> *panes = @[ss.rootWindow.leftPane, ss.rootWindow.rightPane, ss.rootWindow.bottomPane];
+        for (CPSPaneController *p in panes) {
+            if (p.view.hidden && p.bundleIdentifier.length && ![ss isBundleIDProtectedAsHUDSource:p.bundleIdentifier]) {
+                [p teardown];
+                toreAny = YES;
+            }
+        }
+        if (toreAny) {
+            CPSLog(@"POWER", @"Auto-suspended hidden UI Phone panes after 30s on Home to reclaim RAM/VRAM");
+            [ss rebuildHostedSetAndSync];
+        }
+    }];
+}
+
 - (void)handleMemoryWarning {
     if (![NSThread isMainThread]) {
         __weak typeof(self) weakSelf = self;
@@ -569,6 +627,8 @@ static BOOL CPSIsSystemCarPlaySceneBundleID(NSString *bid) {
     }
     CPSLog(@"POWER", @"SpringBoard received low-memory warning — purging caches & idle background maps");
     [self.rootWindow.trafficHUDView clearSignImageCache];
+    CPSPurgeBentoGraphicCaches();
+    CPSPurgeCachedAppIcons();
     [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:@"LOW_MEM"];
     if ([CPSPreferences sharedInstance].deepMapFreezeEnabled) {
         [self killBackgroundMapAppsNow];
@@ -638,6 +698,7 @@ static BOOL CPSIsSystemCarPlaySceneBundleID(NSString *bid) {
 
     [self syncAllClientStates];
     [self scheduleAutoDimIfNeeded];
+    [self scheduleIdlePaneSuspendIfNeeded];
     if (![self hasAnyHostedApp]) {
         [self reblankGPUIfLockedAndIdle];
     }
@@ -655,12 +716,14 @@ static BOOL CPSIsSystemCarPlaySceneBundleID(NSString *bid) {
         activeSet = [self.hostedBundleIDs copy];
     }
 
-    // Broadcast live Traffic HUD config to all running client apps so Vietmap LIVE / GOFA / Waze respond instantly
+    // Broadcast live Traffic HUD config + thermal level to all running client apps
     NSString *hudCfgCmd = [NSString stringWithFormat:@"HUD_CFG|%d|%ld|%d",
                            prefs.hudEnabled ? 1 : 0,
                            (long)prefs.hudSource,
                            prefs.hudDebugLogEnabled ? 1 : 0];
     [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:hudCfgCmd];
+    NSInteger thermalLvl = (NSInteger)[NSProcessInfo processInfo].thermalState;
+    [[CPSIPCBridge sharedInstance] broadcastCommandToAllClients:[NSString stringWithFormat:@"THERMAL|%ld", (long)thermalLvl]];
 
     // Update active panes
     for (NSString *bid in activeSet) {
@@ -1727,6 +1790,9 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 
 - (void)ipcBridgeDidReceiveNativeCarPlayApps:(NSSet<NSString *> *)bundleIDs {
     if (!bundleIDs.count) return;
+    if (self.nativeCarPlayBundleIDs && [self.nativeCarPlayBundleIDs isEqualToSet:bundleIDs]) {
+        return;
+    }
     self.nativeCarPlayBundleIDs = [bundleIDs copy];
     [[CPSPreferences sharedInstance] updateCachedNativeCarPlayBundleIDsSilently:bundleIDs];
     if (self.rootWindow) {
@@ -1798,7 +1864,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
     if (![CPSPreferences sharedInstance].onCarKeyboardEnabled || !self.rootWindow) return;
     if (![self isBundleIDHostedOnCarPlay:bundleID]) return;
     [[CPSIPCBridge sharedInstance] sendCommand:@"CARPLAY_HOSTED|1" toBundleID:bundleID];
-    if (!self.rootWindow.keyboardView.hidden &&
+    if (self.rootWindow.keyboardVisible &&
         [self.rootWindow.keyboardView.targetBundleID isEqualToString:bundleID]) {
         [self.rootWindow updateKeyboardPreviewForBundleID:bundleID text:text];
         return;
@@ -1812,11 +1878,12 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 }
 
 - (void)ipcBridgeDidReceiveKeyboardTextUpdateForBundleID:(NSString *)bundleID text:(NSString *)text {
+    if (!self.rootWindow || !self.rootWindow.keyboardVisible) return;
     [self.rootWindow updateKeyboardPreviewForBundleID:bundleID text:text];
 }
 
 - (void)ipcBridgeDidReceiveKeyboardBlurForBundleID:(NSString *)bundleID {
-    if (!self.rootWindow) return;
+    if (!self.rootWindow || !self.rootWindow.keyboardVisible) return;
     if (!bundleID.length || [self.rootWindow.keyboardView.targetBundleID isEqualToString:bundleID]) {
         [self.rootWindow hideKeyboard];
     }

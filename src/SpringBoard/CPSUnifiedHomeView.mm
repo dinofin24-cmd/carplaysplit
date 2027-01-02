@@ -110,7 +110,7 @@ static const NSUInteger kCPSHomePerPage = kCPSHomeCols * kCPSHomeRows; // 8 apps
 @end
 
 @interface CPSUnifiedHomeView () <UIScrollViewDelegate>
-@property (nonatomic, strong) UIVisualEffectView *bgBlur;
+@property (nonatomic, strong) UIView *bgBlur;
 @property (nonatomic, strong) UIView *bgTint;
 @property (nonatomic, strong) UIScrollView *pagerScrollView;
 @property (nonatomic, strong) UIPageControl *pageControl;
@@ -120,7 +120,7 @@ static const NSUInteger kCPSHomePerPage = kCPSHomeCols * kCPSHomeRows; // 8 apps
 // Long-press quick-action menu (choose CarPlay native vs Split Left/Right/1-Screen)
 @property (nonatomic, strong) UIControl *actionBackdrop;
 @property (nonatomic, strong) UIView *actionCard;
-@property (nonatomic, strong) UIVisualEffectView *actionBlur;
+@property (nonatomic, strong) UIView *actionBlur;
 @property (nonatomic, strong) UILabel *actionTitleLabel;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
 @property (nonatomic, strong) CPSHomeAppEntry *actionEntry;
@@ -138,12 +138,14 @@ static const NSUInteger kCPSHomePerPage = kCPSHomeCols * kCPSHomeRows; // 8 apps
         self.clipsToBounds = YES;
         self.backgroundColor = [UIColor colorWithRed:0.03 green:0.04 blue:0.07 alpha:1.0];
 
-        _bgBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        // Lightweight OLED backdrop (eliminates wasted full-screen live blur over opaque black)
+        _bgBlur = [[UIView alloc] initWithFrame:CGRectZero];
+        _bgBlur.backgroundColor = [UIColor colorWithRed:0.035 green:0.055 blue:0.105 alpha:0.95];
         _bgBlur.userInteractionEnabled = NO;
         [self addSubview:_bgBlur];
 
         _bgTint = [[UIView alloc] initWithFrame:CGRectZero];
-        _bgTint.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.11 alpha:0.62];
+        _bgTint.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.11 alpha:0.35];
         _bgTint.userInteractionEnabled = NO;
         [self addSubview:_bgTint];
 
@@ -179,7 +181,8 @@ static const NSUInteger kCPSHomePerPage = kCPSHomeCols * kCPSHomeRows; // 8 apps
         _actionCard.hidden = YES;
         [self addSubview:_actionCard];
 
-        _actionBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+        _actionBlur = [[UIView alloc] initWithFrame:CGRectZero];
+        _actionBlur.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.15 alpha:0.94];
         _actionBlur.userInteractionEnabled = NO;
         [_actionCard addSubview:_actionBlur];
 
@@ -331,10 +334,6 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
     id ws = CPSSafeInvoke(wsCls, @"defaultWorkspace");
     NSArray *proxies = CPSSafeInvoke(ws, @"allInstalledApplications");
 
-    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-    BOOL hasIconSel = [[UIImage class] respondsToSelector:iconSel];
-    CGFloat scale = [UIScreen mainScreen].scale;
-
     NSMutableDictionary<NSString *, CPSHomeAppEntry *> *byBundle = [NSMutableDictionary dictionary];
 
     for (id p in proxies) {
@@ -345,10 +344,7 @@ static NSInteger CPSHomePriorityRankForBundleID(NSString *bid, BOOL isNative) {
         NSString *name = CPSSafeInvoke(p, @"localizedName");
         if (!name.length) name = CPSFallbackDisplayNameForBundleID(bid);
 
-        UIImage *icon = nil;
-        if (hasIconSel) {
-            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, bid, 2, scale);
-        }
+        UIImage *icon = CPSCachedAppIconForBundleID(bid);
         if (!icon) icon = CPSFallbackSymbolIconForBundleID(bid);
 
         CPSHomeAppEntry *entry = [[CPSHomeAppEntry alloc] init];

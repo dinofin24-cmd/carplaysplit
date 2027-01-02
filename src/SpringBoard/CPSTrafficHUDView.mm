@@ -4,7 +4,7 @@
 #import <ImageIO/ImageIO.h>
 #include <math.h>
 
-#pragma mark - Bounded Authentic VietMap PNG Icon Cache (ImageIO Downsampled <= 140px)
+#pragma mark - Bounded Authentic VietMap PNG Icon Cache (ImageIO Downsampled <= 96px)
 
 static NSCache<NSString *, UIImage *> *CPSHUDOriginalIconCache(void) {
     static NSCache<NSString *, UIImage *> *cache = nil;
@@ -12,7 +12,7 @@ static NSCache<NSString *, UIImage *> *CPSHUDOriginalIconCache(void) {
     dispatch_once(&onceToken, ^{
         cache = [[NSCache alloc] init];
         cache.countLimit = 48;
-        cache.totalCostLimit = 6 * 1024 * 1024; // ~6 MiB upper ceiling (46 signs @ 140px ~= 3 MiB)
+        cache.totalCostLimit = 3 * 1024 * 1024; // ~3 MiB upper ceiling (46 signs @ 96px ~= 1.6 MiB)
     });
     return cache;
 }
@@ -33,7 +33,7 @@ static UIImage *CPSDecodeDownsampledPNG(NSData *pngData, NSUInteger *outCostByte
         (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
         (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
         (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
-        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @140
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @96
     };
     CGImageRef cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)thumbOpts);
     CFRelease(src);
@@ -128,29 +128,41 @@ static void CPSHUDLogRenderModeOnce(BOOL usedPNG, NSString *iconKey, CPSHUDSignT
             CPSHUDLogRenderModeOnce(NO, item.iconKey, item.signType);
         }
     }
-    self.urgentStyle = CPSHUDSignUsesUrgentDistancePill(item.signType);
+    BOOL newUrgent = CPSHUDSignUsesUrgentDistancePill(item.signType);
+    BOOL styleChanged = (newUrgent != self.urgentStyle);
+    self.urgentStyle = newUrgent;
 
+    BOOL wasDistHidden = self.distancePillLabel.hidden;
     if (item.distanceMeters > 0) {
         self.distancePillLabel.hidden = NO;
-        self.distancePillLabel.text = (item.distanceMeters >= 1000)
+        NSString *distTxt = (item.distanceMeters >= 1000)
             ? [NSString stringWithFormat:@"%.1fkm", item.distanceMeters / 1000.0]
             : [NSString stringWithFormat:@"%ldm", (long)item.distanceMeters];
+        if (![self.distancePillLabel.text isEqualToString:distTxt]) {
+            self.distancePillLabel.text = distTxt;
+        }
     } else {
         self.distancePillLabel.hidden = YES;
     }
 
     CGFloat fsz = MIN(MAX((compactScreen ? 8.5 : 10.0) * scale, 6.5), 17.0);
-    self.distancePillLabel.font = [UIFont monospacedDigitSystemFontOfSize:fsz weight:UIFontWeightHeavy];
-    if (self.urgentStyle) {
-        self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.91 green:0.28 blue:0.14 alpha:0.96];
-        self.distancePillLabel.layer.borderWidth = 0.8;
-        self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.42 alpha:0.65].CGColor;
-    } else {
-        self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.09 green:0.15 blue:0.22 alpha:0.86];
-        self.distancePillLabel.layer.borderWidth = 0.9;
-        self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:0.62 green:0.78 blue:0.95 alpha:0.52].CGColor;
+    if (fabs(self.distancePillLabel.font.pointSize - fsz) > 0.25) {
+        self.distancePillLabel.font = [UIFont monospacedDigitSystemFontOfSize:fsz weight:UIFontWeightHeavy];
     }
-    [self setNeedsLayout];
+    if (styleChanged || !self.distancePillLabel.backgroundColor) {
+        if (self.urgentStyle) {
+            self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.91 green:0.28 blue:0.14 alpha:0.96];
+            self.distancePillLabel.layer.borderWidth = 0.8;
+            self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:1.0 green:0.55 blue:0.42 alpha:0.65].CGColor;
+        } else {
+            self.distancePillLabel.backgroundColor = [UIColor colorWithRed:0.09 green:0.15 blue:0.22 alpha:0.86];
+            self.distancePillLabel.layer.borderWidth = 0.9;
+            self.distancePillLabel.layer.borderColor = [UIColor colorWithRed:0.62 green:0.78 blue:0.95 alpha:0.52].CGColor;
+        }
+    }
+    if (wasDistHidden != self.distancePillLabel.hidden) {
+        [self setNeedsLayout];
+    }
 }
 
 - (void)layoutSubviews {
@@ -196,6 +208,7 @@ static void CPSHUDLogRenderModeOnce(BOOL usedPNG, NSString *iconKey, CPSHUDSignT
 }
 
 - (void)setLanes:(NSArray<NSDictionary *> *)lanes {
+    if (_lanes == lanes || [_lanes isEqualToArray:lanes]) return;
     _lanes = [lanes copy];
     [self setNeedsDisplay];
 }
@@ -333,8 +346,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
 @interface CPSTrafficHUDView ()
 @property (nonatomic, strong) UIView *mainPillView;
-@property (nonatomic, strong) UIVisualEffectView *mainBlurView;
-@property (nonatomic, strong) UIView *mainTintOverlay;
 @property (nonatomic, strong) UIImageView *limitSignView;
 @property (nonatomic, strong) UILabel *speedLabel;
 @property (nonatomic, strong) UILabel *sourceHintLabel;
@@ -343,8 +354,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 @property (nonatomic, strong) UILabel *noticeLabel;
 
 @property (nonatomic, strong) UIView *lanePillView;
-@property (nonatomic, strong) UIVisualEffectView *laneBlurView;
-@property (nonatomic, strong) UIView *laneTintOverlay;
 @property (nonatomic, strong) CPSLaneGuidanceView *laneCanvasView;
 
 @property (nonatomic, assign) NSInteger speedKmh;
@@ -357,11 +366,11 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
 @property (nonatomic, strong) NSTimer *expirySweepTimer;
 @property (nonatomic, strong) NSTimer *noticeTimer;
-@property (nonatomic, strong) NSTimer *flashTimer;
-@property (nonatomic, assign) BOOL flashPhase;
+@property (nonatomic, assign) BOOL overspeedAnimating;
 @property (nonatomic, assign) BOOL isOverspeed;
 @property (nonatomic, assign) NSUInteger demoGeneration;
 @property (nonatomic, copy) NSString *cachedLimitSignKey;
+@property (nonatomic, copy) NSString *cachedLayoutSignature;
 @end
 
 @implementation CPSTrafficHUDView
@@ -383,21 +392,13 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         self.backgroundColor = [UIColor clearColor];
         self.clipsToBounds = NO;
 
-        // ---- 1. Top Main Frosted Glass Pill (Matching reference photo-1) ----
+        // ---- 1. Top Main Frosted-OLED Pill (Lightweight translucent backdrop, zero live GPU blur pass) ----
         _mainPillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _mainPillView.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.86];
         _mainPillView.clipsToBounds = YES;
         _mainPillView.layer.borderWidth = 1.3;
-        _mainPillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72].CGColor;
+        _mainPillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.76].CGColor;
         [self addSubview:_mainPillView];
-
-        _mainBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-        _mainBlurView.userInteractionEnabled = NO;
-        [_mainPillView addSubview:_mainBlurView];
-
-        _mainTintOverlay = [[UIView alloc] initWithFrame:CGRectZero];
-        _mainTintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.52];
-        _mainTintOverlay.userInteractionEnabled = NO;
-        [_mainPillView addSubview:_mainTintOverlay];
 
         // Current Speed Limit Circular QCVN Badge (Leftmost)
         _limitSignView = [[UIImageView alloc] initWithFrame:CGRectZero];
@@ -451,20 +452,12 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
         // ---- 2. Optional Bottom R411 Lane Guidance Pill ----
         _lanePillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _lanePillView.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.86];
         _lanePillView.clipsToBounds = YES;
         _lanePillView.hidden = YES;
         _lanePillView.layer.borderWidth = 1.2;
-        _lanePillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72].CGColor;
+        _lanePillView.layer.borderColor = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.76].CGColor;
         [self addSubview:_lanePillView];
-
-        _laneBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-        _laneBlurView.userInteractionEnabled = NO;
-        [_lanePillView addSubview:_laneBlurView];
-
-        _laneTintOverlay = [[UIView alloc] initWithFrame:CGRectZero];
-        _laneTintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.15 alpha:0.54];
-        _laneTintOverlay.userInteractionEnabled = NO;
-        [_lanePillView addSubview:_laneTintOverlay];
 
         _laneCanvasView = [[CPSLaneGuidanceView alloc] initWithFrame:CGRectZero];
         [_lanePillView addSubview:_laneCanvasView];
@@ -476,12 +469,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
         lp.minimumPressDuration = 0.50;
         [self addGestureRecognizer:lp];
-
-        // 1-second lightweight sweep timer to expire timed-out alerts/lanes
-        __weak typeof(self) weakSelf = self;
-        _expirySweepTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
-            [weakSelf sweepExpiredItems];
-        }];
 
         [self applyVisualStateAnimated:NO];
     }
@@ -497,8 +484,23 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     self.expirySweepTimer = nil;
     [self.noticeTimer invalidate];
     self.noticeTimer = nil;
-    [self.flashTimer invalidate];
-    self.flashTimer = nil;
+    if (self.overspeedAnimating) {
+        [self.mainPillView.layer removeAnimationForKey:@"cpsOverspeedPulse"];
+        self.overspeedAnimating = NO;
+    }
+}
+
+- (void)syncExpirySweepTimer {
+    BOOL needSweep = (self.activeAlerts.count > 0 || self.activeLanes.count > 0);
+    if (needSweep && !self.expirySweepTimer) {
+        __weak typeof(self) weakSelf = self;
+        self.expirySweepTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
+            [weakSelf sweepExpiredItems];
+        }];
+    } else if (!needSweep && self.expirySweepTimer) {
+        [self.expirySweepTimer invalidate];
+        self.expirySweepTimer = nil;
+    }
 }
 
 // Pass touches outside the visible rounded pills straight through to underlying CarPlay UI
@@ -680,6 +682,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     if (changed) {
         [self applyVisualStateAnimated:YES];
+    } else {
+        [self syncExpirySweepTimer];
     }
 }
 
@@ -954,6 +958,8 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 }
 
 - (void)applyVisualStateAnimated:(BOOL)animated {
+    [self syncExpirySweepTimer];
+
     CGRect hostB = self.superview ? self.superview.bounds : CGRectMake(0, 0, 800, 400);
     BOOL compactScreen = [self isCompactContainer:hostB];
     CGFloat sc = [self effectiveHUDScaleForBounds:hostB];
@@ -965,13 +971,27 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         self.cachedLimitSignKey = limKey;
         self.limitSignView.image = CPSRenderCurrentSpeedLimitSign(self.speedLimit, signMainD);
     }
-    self.speedLabel.text = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
+    NSString *speedText = (self.speedKmh >= 0) ? [NSString stringWithFormat:@"%ld", (long)self.speedKmh] : @"--";
+    if (![self.speedLabel.text isEqualToString:speedText]) {
+        self.speedLabel.text = speedText;
+    }
 
     BOOL showIdleSource = (self.speedKmh < 0 && !self.temporaryNotice.length);
-    self.sourceHintLabel.hidden = !showIdleSource;
-    self.sourceHintLabel.text = self.sourceTag.length ? self.sourceTag : @"HUD";
-    self.sourceHintLabel.font = [UIFont systemFontOfSize:MIN(MAX(7.5 * sc, 6.0), 13.0) weight:UIFontWeightBold];
-    self.noticeLabel.font = [UIFont systemFontOfSize:MIN(MAX(11.0 * sc, 8.5), 18.0) weight:UIFontWeightBold];
+    if (self.sourceHintLabel.hidden != !showIdleSource) {
+        self.sourceHintLabel.hidden = !showIdleSource;
+    }
+    NSString *srcStr = self.sourceTag.length ? self.sourceTag : @"HUD";
+    if (![self.sourceHintLabel.text isEqualToString:srcStr]) {
+        self.sourceHintLabel.text = srcStr;
+    }
+    CGFloat srcFontSize = MIN(MAX(7.5 * sc, 6.0), 13.0);
+    if (fabs(self.sourceHintLabel.font.pointSize - srcFontSize) > 0.2) {
+        self.sourceHintLabel.font = [UIFont systemFontOfSize:srcFontSize weight:UIFontWeightBold];
+    }
+    CGFloat noticeFontSize = MIN(MAX(11.0 * sc, 8.5), 18.0);
+    if (fabs(self.noticeLabel.font.pointSize - noticeFontSize) > 0.2) {
+        self.noticeLabel.font = [UIFont systemFontOfSize:noticeFontSize weight:UIFontWeightBold];
+    }
 
     NSArray<CPSHUDAlertItem *> *visibleAlerts = [self visibleFilteredAlerts];
     BOOL showNotice = (self.temporaryNotice.length > 0);
@@ -979,7 +999,7 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     self.dividerView.hidden = !showRightSection;
     self.noticeLabel.hidden = !showNotice;
-    if (showNotice) {
+    if (showNotice && ![self.noticeLabel.text isEqualToString:self.temporaryNotice]) {
         self.noticeLabel.text = self.temporaryNotice;
     }
 
@@ -999,48 +1019,83 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         self.laneCanvasView.lanes = self.activeLanes;
     }
 
-    // Overspeed detection (> speedLimit + 2 km/h)
+    // Overspeed detection (> speedLimit + 2 km/h) — GPU CoreAnimation pulse (zero CPU timer wakeups)
     BOOL over = (self.speedLimit > 0 && self.speedKmh > (self.speedLimit + 2));
-    self.isOverspeed = over;
-    self.speedLabel.textColor = over
-        ? [UIColor colorWithRed:1.0 green:0.26 blue:0.24 alpha:1.0]
-        : [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
+    if (self.isOverspeed != over) {
+        self.isOverspeed = over;
+        self.speedLabel.textColor = over
+            ? [UIColor colorWithRed:1.0 green:0.26 blue:0.24 alpha:1.0]
+            : [UIColor colorWithRed:0.94 green:1.0 blue:0.96 alpha:1.0];
+    }
 
-    UIColor *normalBorder = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.72];
-    if (over && self.overspeedFlashEnabled && !self.flashTimer) {
-        __weak typeof(self) weakSelf = self;
-        self.flashTimer = [NSTimer scheduledTimerWithTimeInterval:0.42 repeats:YES block:^(__unused NSTimer *t) {
-            weakSelf.flashPhase = !weakSelf.flashPhase;
-            weakSelf.mainPillView.layer.borderColor = weakSelf.flashPhase
-                ? [UIColor colorWithRed:1.0 green:0.20 blue:0.20 alpha:0.98].CGColor
-                : [UIColor colorWithRed:1.0 green:0.24 blue:0.20 alpha:0.38].CGColor;
-            weakSelf.mainPillView.layer.borderWidth = weakSelf.flashPhase ? 2.1 : 1.3;
-        }];
-    } else if (!over || !self.overspeedFlashEnabled) {
-        [self.flashTimer invalidate];
-        self.flashTimer = nil;
+    UIColor *normalBorder = [UIColor colorWithRed:0.36 green:0.66 blue:1.0 alpha:0.76];
+    if (over && self.overspeedFlashEnabled) {
+        if (!self.overspeedAnimating) {
+            self.overspeedAnimating = YES;
+            UIColor *redHi = [UIColor colorWithRed:1.0 green:0.20 blue:0.20 alpha:0.98];
+            UIColor *redLo = [UIColor colorWithRed:1.0 green:0.24 blue:0.20 alpha:0.38];
+            self.mainPillView.layer.borderColor = redHi.CGColor;
+            self.mainPillView.layer.borderWidth = 2.0;
+
+            CABasicAnimation *colorAnim = [CABasicAnimation animationWithKeyPath:@"borderColor"];
+            colorAnim.fromValue = (__bridge id)redLo.CGColor;
+            colorAnim.toValue = (__bridge id)redHi.CGColor;
+
+            CABasicAnimation *widthAnim = [CABasicAnimation animationWithKeyPath:@"borderWidth"];
+            widthAnim.fromValue = @(1.3);
+            widthAnim.toValue = @(2.1);
+
+            CAAnimationGroup *grp = [CAAnimationGroup animation];
+            grp.animations = @[colorAnim, widthAnim];
+            grp.duration = 0.42;
+            grp.autoreverses = YES;
+            grp.repeatCount = HUGE_VALF;
+            grp.removedOnCompletion = NO;
+            [self.mainPillView.layer addAnimation:grp forKey:@"cpsOverspeedPulse"];
+        }
+    } else if (self.overspeedAnimating || self.mainPillView.layer.borderWidth > 1.35) {
+        [self.mainPillView.layer removeAnimationForKey:@"cpsOverspeedPulse"];
+        self.overspeedAnimating = NO;
         self.mainPillView.layer.borderWidth = 1.3;
         self.mainPillView.layer.borderColor = normalBorder.CGColor;
     }
 
+    if (!self.superview) return;
+
+    CGSize sz = [self preferredPillSizeForContainerBounds:self.superview.bounds];
+    CGPoint c = self.center;
+    CGFloat halfW = sz.width * 0.5;
+    CGFloat halfH = sz.height * 0.5;
+    CGFloat sw = self.superview.bounds.size.width;
+    CGFloat sh = self.superview.bounds.size.height;
+    c.x = MIN(MAX(c.x, halfW + 4.0), MAX(halfW + 4.0, sw - halfW - 4.0));
+    c.y = MIN(MAX(c.y, halfH + 4.0), MAX(halfH + 4.0, sh - halfH - 4.0));
+
+    NSString *layoutSig = [NSString stringWithFormat:@"%d|%.2f|%d|%d|%lu|%d|%lu",
+                           compactScreen ? 1 : 0, sc,
+                           showIdleSource ? 1 : 0,
+                           showNotice ? 1 : 0,
+                           (unsigned long)visibleAlerts.count,
+                           showLanes ? 1 : 0,
+                           (unsigned long)(showLanes ? self.activeLanes.count : 0)];
+    BOOL geomChanged = (fabs(sz.width - self.bounds.size.width) > 0.5 ||
+                        fabs(sz.height - self.bounds.size.height) > 0.5 ||
+                        fabs(c.x - self.center.x) > 0.5 ||
+                        fabs(c.y - self.center.y) > 0.5);
+    BOOL structChanged = ![layoutSig isEqualToString:self.cachedLayoutSignature];
+    if (!geomChanged && !structChanged) {
+        return;
+    }
+    self.cachedLayoutSignature = layoutSig;
+
     void (^resize)(void) = ^{
-        if (self.superview) {
-            CGSize sz = [self preferredPillSizeForContainerBounds:self.superview.bounds];
-            CGPoint c = self.center;
-            self.bounds = CGRectMake(0, 0, sz.width, sz.height);
-            CGFloat halfW = sz.width * 0.5;
-            CGFloat halfH = sz.height * 0.5;
-            CGFloat sw = self.superview.bounds.size.width;
-            CGFloat sh = self.superview.bounds.size.height;
-            c.x = MIN(MAX(c.x, halfW + 4.0), MAX(halfW + 4.0, sw - halfW - 4.0));
-            c.y = MIN(MAX(c.y, halfH + 4.0), MAX(halfH + 4.0, sh - halfH - 4.0));
-            self.center = c;
-            [self setNeedsLayout];
-            [self layoutIfNeeded];
-        }
+        self.bounds = CGRectMake(0, 0, sz.width, sz.height);
+        self.center = c;
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
     };
 
-    if (animated) {
+    if (animated && geomChanged) {
         [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:resize completion:nil];
     } else {
         resize();
@@ -1103,8 +1158,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
     // ---- Layout Main Pill ----
     self.mainPillView.frame = CGRectMake(0, 0, totalW, mainH);
     self.mainPillView.layer.cornerRadius = mainH * 0.5;
-    self.mainBlurView.frame = self.mainPillView.bounds;
-    self.mainTintOverlay.frame = self.mainPillView.bounds;
 
     CGFloat padX = MAX(4.0, round((compactScreen ? 6.0 : 8.0) * sc));
     CGFloat x = padX;
@@ -1116,7 +1169,10 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
 
     // 2. Live Speed Digits
     CGFloat speedW = round((compactScreen ? 36.0 : 48.0) * sc);
-    self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:MAX(11.0, round((compactScreen ? 22.0 : 30.0) * sc)) weight:UIFontWeightHeavy];
+    CGFloat speedFontSize = MAX(11.0, round((compactScreen ? 22.0 : 30.0) * sc));
+    if (fabs(self.speedLabel.font.pointSize - speedFontSize) > 0.2) {
+        self.speedLabel.font = [UIFont monospacedDigitSystemFontOfSize:speedFontSize weight:UIFontWeightHeavy];
+    }
     if (!self.sourceHintLabel.hidden) {
         self.speedLabel.frame = CGRectMake(x, 1.0, speedW, mainH * 0.64);
         self.sourceHintLabel.frame = CGRectMake(x, mainH * 0.64, speedW, mainH * 0.28);
@@ -1159,8 +1215,6 @@ static void CPSDrawArrowHead(CGContextRef ctx, CGPoint tip, CGFloat angleRad, CG
         CGFloat lw = MIN(totalW, round(20.0 * sc) + self.activeLanes.count * perLane);
         self.lanePillView.frame = CGRectMake((totalW - lw) * 0.5, mainH + laneGap, lw, laneH);
         self.lanePillView.layer.cornerRadius = laneH * 0.5;
-        self.laneBlurView.frame = self.lanePillView.bounds;
-        self.laneTintOverlay.frame = self.lanePillView.bounds;
         self.laneCanvasView.frame = self.lanePillView.bounds;
     }
 }

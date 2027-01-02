@@ -123,7 +123,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIButton *layoutButton;
 @property (nonatomic, strong) UIControl *layoutMenuBackdrop;
 @property (nonatomic, strong) UIView *layoutMenuView;
-@property (nonatomic, strong) UIVisualEffectView *layoutMenuBlur;
+@property (nonatomic, strong) UIView *layoutMenuBlur;
 @property (nonatomic, strong) UIButton *layoutHybridBtn;
 @property (nonatomic, strong) UIButton *layoutDualBtn;
 @property (nonatomic, strong) UIButton *layoutSingleBtn;
@@ -147,7 +147,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIButton *debugCloseButton;
 @property (nonatomic, strong) CPSAppPickerView *appPickerView;
 @property (nonatomic, assign) BOOL pickerVisible;
-@property (nonatomic, assign) BOOL keyboardVisible;
+@property (nonatomic, assign, readwrite) BOOL keyboardVisible;
 @property (nonatomic, copy) NSString *keyboardTargetName;
 @end
 
@@ -301,22 +301,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_canvasView addSubview:_bottomPane.view];
     _bottomPane.view.hidden = YES;
 
-    _widgetCardA = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
-    _widgetCardA.delegate = self;
-    _widgetCardA.slotTag = 1;
-    _widgetCardA.hidden = YES;
-    [_canvasView addSubview:_widgetCardA];
-
-    _widgetCardB = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
-    _widgetCardB.delegate = self;
-    _widgetCardB.slotTag = 2;
-    _widgetCardB.hidden = YES;
-    [_canvasView addSubview:_widgetCardB];
-
-    _standbyView = [[CPSStandbyView alloc] initWithFrame:CGRectZero];
-    _standbyView.delegate = self;
-    _standbyView.hidden = YES;
-    [_canvasView addSubview:_standbyView];
+    // Optional heavy modals (_widgetCardA, _widgetCardB, _standbyView, _cinemaBar, _keyboardView, _appPickerView)
+    // are lazily created ONLY when actually entered, saving significant SpringBoard RAM on 4GB devices!
 
     _unifiedHomeView = [[CPSUnifiedHomeView alloc] initWithFrame:CGRectZero];
     _unifiedHomeView.delegate = self;
@@ -389,60 +375,6 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_nativeEmptyAddButton addTarget:self action:@selector(handleNativeSwitchTap) forControlEvents:UIControlEventTouchUpInside];
     [_canvasView addSubview:_nativeEmptyAddButton];
 
-    // Cinema Control Bar (visible only during 1-Screen Full-Screen Cinema mode)
-    _cinemaBar = [[CPSCinemaControlBarView alloc] initWithFrame:_canvasView.bounds];
-    _cinemaBar.hidden = YES;
-    _cinemaBar.onExitFullscreen = ^{ [weakSelf setCinemaFullscreen:NO animated:YES]; };
-    _cinemaBar.onOpenSplit = ^{
-        [weakSelf setCinemaFullscreen:NO animated:NO];
-        [weakSelf presentAppPickerForTarget:CPSPickerTargetRight];
-    };
-    _cinemaBar.onCycleZoom = ^{ [weakSelf cycleCinemaZoomMode]; };
-    _cinemaBar.onMediaCommand = ^(NSString *cmd) {
-        if ([weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didRequestMediaCommand:)]) {
-            [weakSelf.delegate splitRootWindow:weakSelf didRequestMediaCommand:cmd];
-        }
-    };
-    [_canvasView addSubview:_cinemaBar];
-
-    // On-Car Touch Keyboard
-    _keyboardView = [[CPSOnCarKeyboardView alloc] initWithFrame:CGRectZero];
-    _keyboardView.hidden = YES;
-    _keyboardView.onInsertText = ^(NSString *txt) {
-        NSString *bid = weakSelf.keyboardView.targetBundleID;
-        if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
-            [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:[NSString stringWithFormat:@"KB_INS|%@", txt] toBundleID:bid];
-        }
-    };
-    _keyboardView.onBackspace = ^{
-        NSString *bid = weakSelf.keyboardView.targetBundleID;
-        if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
-            [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_BS" toBundleID:bid];
-        }
-    };
-    _keyboardView.onClear = ^{
-        NSString *bid = weakSelf.keyboardView.targetBundleID;
-        if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
-            [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_CLEAR" toBundleID:bid];
-        }
-    };
-    _keyboardView.onReturnKey = ^{
-        NSString *bid = weakSelf.keyboardView.targetBundleID;
-        if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
-            [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_RET" toBundleID:bid];
-        }
-        [weakSelf hideKeyboard];
-    };
-    _keyboardView.onDismiss = ^{ [weakSelf hideKeyboard]; };
-    [_canvasView addSubview:_keyboardView];
-
-    // App Picker Overlay
-    _appPickerView = [[CPSAppPickerView alloc] initWithFrame:CGRectZero];
-    _appPickerView.delegate = self;
-    _appPickerView.hidden = YES;
-    _appPickerView.alpha = 0.0;
-    [_canvasView addSubview:_appPickerView];
-
     // Customizable 4-Position Dock (Default: Left vertical)
     _dockView = [[CPSCustomDockView alloc] initWithFrame:CGRectZero];
     _dockView.delegate = self;
@@ -510,7 +442,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [_canvasView addSubview:_layoutMenuBackdrop];
 
     // Floating glass selector menu:
-    // Row 1: [ Hybrid | Chia đôi | 1 Màn ]
+    // Row 1: [ Hybrid | Chia đôi | 1 Màn | Màn chờ ]
     // Row 2: [ ★ Mẫu 1 | ★ Mẫu 2 | ★ Mẫu 3 ]
     _layoutMenuView = [[UIView alloc] initWithFrame:CGRectZero];
     _layoutMenuView.clipsToBounds = YES;
@@ -520,7 +452,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _layoutMenuView.hidden = YES;
     _layoutMenuView.alpha = 0.0;
 
-    _layoutMenuBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    _layoutMenuBlur = [[UIView alloc] initWithFrame:CGRectZero];
+    _layoutMenuBlur.backgroundColor = [UIColor colorWithRed:0.055 green:0.085 blue:0.145 alpha:0.93];
+    _layoutMenuBlur.userInteractionEnabled = NO;
     [_layoutMenuView addSubview:_layoutMenuBlur];
 
     UIImageSymbolConfiguration *optCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.5 weight:UIImageSymbolWeightBold];
@@ -639,13 +573,115 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
+#pragma mark - Lazy Optional Modals (Zero RAM until actually opened)
+
+- (CPSBentoWidgetCardView *)widgetCardA {
+    if (!_widgetCardA && _canvasView) {
+        _widgetCardA = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
+        _widgetCardA.delegate = self;
+        _widgetCardA.slotTag = 1;
+        _widgetCardA.hidden = YES;
+        [_canvasView addSubview:_widgetCardA];
+    }
+    return _widgetCardA;
+}
+
+- (CPSBentoWidgetCardView *)widgetCardB {
+    if (!_widgetCardB && _canvasView) {
+        _widgetCardB = [[CPSBentoWidgetCardView alloc] initWithFrame:CGRectZero];
+        _widgetCardB.delegate = self;
+        _widgetCardB.slotTag = 2;
+        _widgetCardB.hidden = YES;
+        [_canvasView addSubview:_widgetCardB];
+    }
+    return _widgetCardB;
+}
+
+- (CPSStandbyView *)standbyView {
+    if (!_standbyView && _canvasView) {
+        _standbyView = [[CPSStandbyView alloc] initWithFrame:CGRectZero];
+        _standbyView.delegate = self;
+        _standbyView.hidden = YES;
+        [_canvasView addSubview:_standbyView];
+    }
+    return _standbyView;
+}
+
+- (CPSCinemaControlBarView *)cinemaBar {
+    if (!_cinemaBar && _canvasView) {
+        __weak typeof(self) weakSelf = self;
+        _cinemaBar = [[CPSCinemaControlBarView alloc] initWithFrame:_canvasView.bounds];
+        _cinemaBar.hidden = YES;
+        _cinemaBar.onExitFullscreen = ^{ [weakSelf setCinemaFullscreen:NO animated:YES]; };
+        _cinemaBar.onOpenSplit = ^{
+            [weakSelf setCinemaFullscreen:NO animated:NO];
+            [weakSelf presentAppPickerForTarget:CPSPickerTargetRight];
+        };
+        _cinemaBar.onCycleZoom = ^{ [weakSelf cycleCinemaZoomMode]; };
+        _cinemaBar.onMediaCommand = ^(NSString *cmd) {
+            if ([weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didRequestMediaCommand:)]) {
+                [weakSelf.delegate splitRootWindow:weakSelf didRequestMediaCommand:cmd];
+            }
+        };
+        [_canvasView addSubview:_cinemaBar];
+    }
+    return _cinemaBar;
+}
+
+- (CPSOnCarKeyboardView *)keyboardView {
+    if (!_keyboardView && _canvasView) {
+        __weak typeof(self) weakSelf = self;
+        _keyboardView = [[CPSOnCarKeyboardView alloc] initWithFrame:CGRectZero];
+        _keyboardView.hidden = YES;
+        _keyboardView.onInsertText = ^(NSString *txt) {
+            NSString *bid = weakSelf.keyboardView.targetBundleID;
+            if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
+                [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:[NSString stringWithFormat:@"KB_INS|%@", txt] toBundleID:bid];
+            }
+        };
+        _keyboardView.onBackspace = ^{
+            NSString *bid = weakSelf.keyboardView.targetBundleID;
+            if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
+                [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_BS" toBundleID:bid];
+            }
+        };
+        _keyboardView.onClear = ^{
+            NSString *bid = weakSelf.keyboardView.targetBundleID;
+            if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
+                [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_CLEAR" toBundleID:bid];
+            }
+        };
+        _keyboardView.onReturnKey = ^{
+            NSString *bid = weakSelf.keyboardView.targetBundleID;
+            if (bid.length && [weakSelf.delegate respondsToSelector:@selector(splitRootWindow:didSendKeyboardCommand:toBundleID:)]) {
+                [weakSelf.delegate splitRootWindow:weakSelf didSendKeyboardCommand:@"KB_RET" toBundleID:bid];
+            }
+            [weakSelf hideKeyboard];
+        };
+        _keyboardView.onDismiss = ^{ [weakSelf hideKeyboard]; };
+        [_canvasView addSubview:_keyboardView];
+    }
+    return _keyboardView;
+}
+
+- (CPSAppPickerView *)appPickerView {
+    if (!_appPickerView && _canvasView) {
+        _appPickerView = [[CPSAppPickerView alloc] initWithFrame:CGRectZero];
+        _appPickerView.delegate = self;
+        _appPickerView.hidden = YES;
+        _appPickerView.alpha = 0.0;
+        [_canvasView addSubview:_appPickerView];
+    }
+    return _appPickerView;
+}
+
 #pragma mark - Pass-Through Touch
 
 - (BOOL)shouldInterceptPoint:(CGPoint)pt {
     if (self.isDebugMainScreen) return YES;
     if (self.pickerVisible) return YES;
     if (self.layoutMenuVisible) return YES;
-    if (self.keyboardVisible && CGRectContainsPoint(self.keyboardView.frame, pt)) return YES;
+    if (self.keyboardVisible && _keyboardView && CGRectContainsPoint(_keyboardView.frame, pt)) return YES;
     if (!self.dockEdgeRevealStrip.hidden && CGRectContainsPoint(self.dockEdgeRevealStrip.frame, pt)) return YES;
     if (!self.dockView.hidden && !self.dockAutoHidden && CGRectContainsPoint(self.dockView.frame, pt)) return YES;
     if (!self.layoutButton.hidden && self.chromeControlsVisible && CGRectContainsPoint(CGRectInset(self.layoutButton.frame, -6.0, -4.0), pt)) return YES;
@@ -658,8 +694,8 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     if (self.unifiedHomeVisible && CGRectContainsPoint(self.unifiedHomeView.frame, pt)) return YES;
     if (self.cinemaFullscreenActive) return YES;
 
-    if (!self.widgetCardA.hidden && CGRectContainsPoint(self.widgetCardA.frame, pt)) return YES;
-    if (!self.widgetCardB.hidden && CGRectContainsPoint(self.widgetCardB.frame, pt)) return YES;
+    if (_widgetCardA && !_widgetCardA.hidden && CGRectContainsPoint(_widgetCardA.frame, pt)) return YES;
+    if (_widgetCardB && !_widgetCardB.hidden && CGRectContainsPoint(_widgetCardB.frame, pt)) return YES;
     if (!self.bentoBackdropView.hidden && CGRectContainsPoint(self.bentoBackdropView.frame, pt)) return YES;
 
     switch (self.layoutMode) {
@@ -680,9 +716,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
             return (!self.leftPane.view.hidden && CGRectContainsPoint(self.leftPane.view.frame, pt)) ||
                    (!self.rightPane.view.hidden && CGRectContainsPoint(self.rightPane.view.frame, pt));
         case CPSLayoutModeStandby:
-            return (!self.standbyView.hidden && CGRectContainsPoint(self.standbyView.frame, pt)) ||
+            return (_standbyView && !_standbyView.hidden && CGRectContainsPoint(_standbyView.frame, pt)) ||
                    (!self.bottomPane.view.hidden && CGRectContainsPoint(self.bottomPane.view.frame, pt)) ||
-                   (!self.widgetCardB.hidden && CGRectContainsPoint(self.widgetCardB.frame, pt));
+                   (_widgetCardB && !_widgetCardB.hidden && CGRectContainsPoint(_widgetCardB.frame, pt));
     }
     return NO;
 }
@@ -735,7 +771,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self.dockView reloadPinnedAppsFromPreferences];
     [self.dockView refreshClockAndThermal];
     self.trafficHUDView.configuredSource = prefs.hudSource;
-    [self.standbyView reloadFromPreferences];
+    if (_standbyView) {
+        [_standbyView reloadFromPreferences];
+    }
     if (![self isEffectiveDockAutoHideEnabled]) {
         [self.dockAutoHideTimer invalidate];
         self.dockAutoHideTimer = nil;
@@ -748,10 +786,12 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)reloadUnifiedHomeAppsWithNativeBundleIDs:(NSSet<NSString *> *)nativeBundleIDs {
     self.nativeCarPlayBundleIDs = [nativeBundleIDs copy];
-    self.appPickerView.nativeCarPlayBundleIDs = self.nativeCarPlayBundleIDs;
+    if (_appPickerView) {
+        _appPickerView.nativeCarPlayBundleIDs = self.nativeCarPlayBundleIDs;
+    }
     [self.unifiedHomeView reloadAppsWithNativeBundleIDs:nativeBundleIDs];
-    if (self.pickerVisible) {
-        [self.appPickerView reloadInstalledApps];
+    if (self.pickerVisible && _appPickerView) {
+        [_appPickerView reloadInstalledApps];
     }
 }
 
@@ -871,8 +911,8 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.leftPane.chromeHidden = !self.chromeControlsVisible;
         self.rightPane.chromeHidden = !self.chromeControlsVisible;
         self.bottomPane.chromeHidden = !self.chromeControlsVisible;
-        self.widgetCardA.chromeHidden = !self.chromeControlsVisible;
-        self.widgetCardB.chromeHidden = !self.chromeControlsVisible;
+        if (_widgetCardA) _widgetCardA.chromeHidden = !self.chromeControlsVisible;
+        if (_widgetCardB) _widgetCardB.chromeHidden = !self.chromeControlsVisible;
 
         BOOL showDock = prefs.dockEnabled && !self.cinemaFullscreenActive;
         BOOL dockIsAutoHidden = (showDock && [self isEffectiveDockAutoHideEnabled] && self.dockAutoHidden);
@@ -986,14 +1026,19 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.rightPane.bentoCardStyle = isBento;
         self.bottomPane.bentoCardStyle = (isBento || isStandby);
 
-        // Default hide Bento/Widget/Standby overlays before mode-specific layout
+        // Default hide Bento/Widget/Standby overlays before mode-specific layout (without allocating unused views!)
         self.bentoNativeMaskView.hidden = YES;
         self.bentoBackdropView.hidden = YES;
         self.bottomPane.view.hidden = YES;
-        self.widgetCardA.hidden = YES;
-        self.widgetCardB.hidden = YES;
-        self.standbyView.hidden = !standbyActiveNow;
-        [self.standbyView setActiveVisible:standbyActiveNow];
+        if (_widgetCardA) _widgetCardA.hidden = YES;
+        if (_widgetCardB) _widgetCardB.hidden = YES;
+        if (standbyActiveNow) {
+            self.standbyView.hidden = NO;
+            [self.standbyView setActiveVisible:YES];
+        } else if (_standbyView) {
+            _standbyView.hidden = YES;
+            [_standbyView setActiveVisible:NO];
+        }
 
         BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
         CGFloat splitX = usable.origin.x + round(usable.size.width * self.splitRatio);
@@ -1004,17 +1049,19 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         if (self.layoutMode == CPSLayoutModeOff) {
             self.leftPane.view.hidden = YES;
             self.rightPane.view.hidden = YES;
-            self.cinemaBar.hidden = YES;
+            if (_cinemaBar) _cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
         } else if (isStandby) {
             // 3D Standby Screen (Tucson 2025 3D + Weather/AQI + Bottom-Right Entertainment Card)
             self.cinemaFullscreenActive = NO;
-            self.cinemaBar.hidden = YES;
+            if (_cinemaBar) _cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
             self.leftPane.view.hidden = YES;
             self.rightPane.view.hidden = YES;
 
-            self.standbyView.frame = usable;
+            if (standbyActiveNow || _standbyView) {
+                self.standbyView.frame = usable;
+            }
 
             if (!self.unifiedHomeVisible) {
                 CGRect botSlotF = [CPSStandbyView rightBottomSlotFrameForStandbyFrame:usable];
@@ -1026,7 +1073,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                     self.widgetCardB.frame = botSlotF;
                     [self.widgetCardB refreshContentNow];
                 } else {
-                    self.widgetCardB.hidden = YES;
+                    if (_widgetCardB) _widgetCardB.hidden = YES;
                     self.bottomPane.view.hidden = NO;
                     [self.bottomPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                     [self.bottomPane updateFrame:botSlotF];
@@ -1045,7 +1092,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 [self.canvasView bringSubviewToFront:self.cinemaBar];
             } else {
                 self.floatingPill.hidden = !showFallbackPill;
-                self.cinemaBar.hidden = YES;
+                if (_cinemaBar) _cinemaBar.hidden = YES;
                 CGRect singleF = usable;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(singleF, CGRectInset(closeF, -6.0, -6.0))) {
                     self.leftPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
@@ -1056,7 +1103,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         } else if (isBento) {
             // Bento 3-Pane: Large Native CarPlay Map Card + 2 Vertically Stacked Frosted Sapphire Cards
             self.cinemaFullscreenActive = NO;
-            self.cinemaBar.hidden = YES;
+            if (_cinemaBar) _cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
 
             CGFloat pad = 5.0;
@@ -1123,7 +1170,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 self.widgetCardA.frame = topCardF;
                 [self.widgetCardA refreshContentNow];
             } else {
-                self.widgetCardA.hidden = YES;
+                if (_widgetCardA) _widgetCardA.hidden = YES;
                 topUIPane.view.hidden = NO;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(topCardF, CGRectInset(closeF, -6.0, -6.0))) {
                     topUIPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
@@ -1141,14 +1188,14 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 self.widgetCardB.frame = botCardF;
                 [self.widgetCardB refreshContentNow];
             } else {
-                self.widgetCardB.hidden = YES;
+                if (_widgetCardB) _widgetCardB.hidden = YES;
                 self.bottomPane.view.hidden = NO;
                 [self.bottomPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                 [self.bottomPane updateFrame:botCardF];
             }
         } else if (isHybrid) {
             self.cinemaFullscreenActive = NO;
-            self.cinemaBar.hidden = YES;
+            if (_cinemaBar) _cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
 
             CGRect uiRect = self.hybridNativeOnRight ? leftF : rightF;
@@ -1177,7 +1224,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 self.widgetCardA.frame = CGRectInset(uiRect, 4.0, 4.0);
                 [self.widgetCardA refreshContentNow];
             } else {
-                self.widgetCardA.hidden = YES;
+                if (_widgetCardA) _widgetCardA.hidden = YES;
                 uiPane.view.hidden = NO;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(uiRect, CGRectInset(closeF, -6.0, -6.0))) {
                     uiPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
@@ -1188,7 +1235,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         } else {
             // Dual Split (Left = Slot A, Right = Slot B; each can be UI Phone App OR Sapphire Info/Music Widget)
             self.cinemaFullscreenActive = NO;
-            self.cinemaBar.hidden = YES;
+            if (_cinemaBar) _cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
 
             if (CPSIsWidgetSlotKind(self.slotAKind)) {
@@ -1199,7 +1246,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 self.widgetCardA.frame = CGRectInset(leftF, 4.0, 4.0);
                 [self.widgetCardA refreshContentNow];
             } else {
-                self.widgetCardA.hidden = YES;
+                if (_widgetCardA) _widgetCardA.hidden = YES;
                 self.leftPane.view.hidden = NO;
                 [self.leftPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
                 [self.leftPane updateFrame:leftF];
@@ -1213,7 +1260,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
                 self.widgetCardB.frame = CGRectInset(rightF, 4.0, 4.0);
                 [self.widgetCardB refreshContentNow];
             } else {
-                self.widgetCardB.hidden = YES;
+                if (_widgetCardB) _widgetCardB.hidden = YES;
                 self.rightPane.view.hidden = NO;
                 if (!CGRectIsEmpty(closeF) && CGRectIntersectsRect(rightF, CGRectInset(closeF, -6.0, -6.0))) {
                     self.rightPane.topRightButtonExtraRightInset = closeF.size.width + 8.0;
@@ -1388,14 +1435,18 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
             self.trafficHUDView.center = CGPointMake(cx, cy);
         }
 
-        // Picker & Keyboard frames inside usable area
-        CGFloat pInset = self.isDebugMainScreen ? 10.0 : 14.0;
-        self.appPickerView.frame = CGRectInset(usable, pInset, pInset);
-        CGFloat kbH = MIN(usable.size.height * 0.56, 210.0);
-        self.keyboardView.frame = CGRectMake(usable.origin.x + 8.0,
+        // Picker & Keyboard frames inside usable area (only if already created)
+        if (_appPickerView) {
+            CGFloat pInset = self.isDebugMainScreen ? 10.0 : 14.0;
+            _appPickerView.frame = CGRectInset(usable, pInset, pInset);
+        }
+        if (_keyboardView) {
+            CGFloat kbH = MIN(usable.size.height * 0.56, 210.0);
+            _keyboardView.frame = CGRectMake(usable.origin.x + 8.0,
                                              CGRectGetMaxY(usable) - kbH - 6.0,
                                              MAX(200.0, usable.size.width - 16.0),
                                              kbH);
+        }
 
         // Keep floating pill in visible bounds (fallback when Dock is disabled)
         CGRect pf = self.floatingPill.frame;
@@ -1406,12 +1457,12 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         // Z-ordering: Backdrop/Mask/Standby -> Panes & Widget Cards -> Divider & Swap & NativeSwitch -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
         if (!self.bentoNativeMaskView.hidden) [self.canvasView bringSubviewToFront:self.bentoNativeMaskView];
         if (!self.bentoBackdropView.hidden) [self.canvasView bringSubviewToFront:self.bentoBackdropView];
-        if (!self.standbyView.hidden) [self.canvasView bringSubviewToFront:self.standbyView];
+        if (_standbyView && !_standbyView.hidden) [self.canvasView bringSubviewToFront:_standbyView];
         if (!self.leftPane.view.hidden) [self.canvasView bringSubviewToFront:self.leftPane.view];
         if (!self.rightPane.view.hidden) [self.canvasView bringSubviewToFront:self.rightPane.view];
         if (!self.bottomPane.view.hidden) [self.canvasView bringSubviewToFront:self.bottomPane.view];
-        if (!self.widgetCardA.hidden) [self.canvasView bringSubviewToFront:self.widgetCardA];
-        if (!self.widgetCardB.hidden) [self.canvasView bringSubviewToFront:self.widgetCardB];
+        if (_widgetCardA && !_widgetCardA.hidden) [self.canvasView bringSubviewToFront:_widgetCardA];
+        if (_widgetCardB && !_widgetCardB.hidden) [self.canvasView bringSubviewToFront:_widgetCardB];
         if (showDivider) {
             [self.canvasView bringSubviewToFront:self.dividerView];
             [self.canvasView bringSubviewToFront:self.dividerSwapButton];
@@ -1429,8 +1480,8 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
             [self.canvasView bringSubviewToFront:self.layoutButton];
             [self.canvasView bringSubviewToFront:self.layoutMenuView];
         }
-        if (self.pickerVisible) [self.canvasView bringSubviewToFront:self.appPickerView];
-        if (self.keyboardVisible) [self.canvasView bringSubviewToFront:self.keyboardView];
+        if (self.pickerVisible && _appPickerView) [self.canvasView bringSubviewToFront:_appPickerView];
+        if (self.keyboardVisible && _keyboardView) [self.canvasView bringSubviewToFront:_keyboardView];
         if (self.debugCloseButton) [self.canvasView bringSubviewToFront:self.debugCloseButton];
     };
 
@@ -1502,8 +1553,8 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     [self.leftPane setChromeHidden:!visible animated:animated];
     [self.rightPane setChromeHidden:!visible animated:animated];
     [self.bottomPane setChromeHidden:!visible animated:animated];
-    [self.widgetCardA setChromeHidden:!visible animated:animated];
-    [self.widgetCardB setChromeHidden:!visible animated:animated];
+    if (_widgetCardA) [_widgetCardA setChromeHidden:!visible animated:animated];
+    if (_widgetCardB) [_widgetCardB setChromeHidden:!visible animated:animated];
 }
 
 - (void)scheduleChromeAutoHideAfter:(NSTimeInterval)delay {
@@ -1620,9 +1671,9 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     [self hideKeyboard];
     [self.dockView stopTimers];
     [self.trafficHUDView stopTimers];
-    [self.widgetCardA stopTimers];
-    [self.widgetCardB stopTimers];
-    [self.standbyView stopTimers];
+    [_widgetCardA stopTimers];
+    [_widgetCardB stopTimers];
+    [_standbyView stopTimers];
     [self.leftPane teardown];
     [self.rightPane teardown];
     [self.bottomPane teardown];
@@ -1828,6 +1879,10 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     [self.dockAutoHideTimer invalidate];
     self.dockAutoHideTimer = nil;
 
+    CGRect full = CGRectIsEmpty(self.carFullBounds) ? self.canvasView.bounds : self.carFullBounds;
+    CGRect usable = [self usableRectForFullBounds:full dockFrameOut:NULL];
+    CGFloat pInset = self.isDebugMainScreen ? 10.0 : 14.0;
+    self.appPickerView.frame = CGRectInset(usable, pInset, pInset);
     self.appPickerView.nativeCarPlayBundleIDs = self.nativeCarPlayBundleIDs;
     self.appPickerView.hybridNativeOnRight = self.hybridNativeOnRight;
     self.appPickerView.allowSwapAction = (self.layoutMode == CPSLayoutModeHybridLeftNative ||
@@ -1856,6 +1911,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
 }
 
 - (void)dismissAppPicker {
+    BOOL wasVisible = self.pickerVisible;
     self.pickerVisible = NO;
     if (!self.cinemaFullscreenActive) {
         self.layoutButton.hidden = NO;
@@ -1865,14 +1921,21 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.nativeSwitchButton.hidden = NO;
         self.nativeEmptyAddButton.hidden = self.nativeCarPlayShowingApp;
     }
-    [UIView animateWithDuration:0.16 animations:^{
-        self.appPickerView.alpha = 0.0;
-    } completion:^(__unused BOOL f) {
-        if (!self.pickerVisible) self.appPickerView.hidden = YES;
-    }];
-    [self revealChromeControlsAnimated:YES];
-    if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
-        [self scheduleDockAutoHideAfter:3.5];
+    if (_appPickerView && (wasVisible || !_appPickerView.hidden)) {
+        [UIView animateWithDuration:0.16 animations:^{
+            self->_appPickerView.alpha = 0.0;
+        } completion:^(__unused BOOL f) {
+            if (!self.pickerVisible && self->_appPickerView) {
+                self->_appPickerView.hidden = YES;
+                [self->_appPickerView clearTransientApps];
+            }
+        }];
+    }
+    if (wasVisible) {
+        [self revealChromeControlsAnimated:YES];
+        if (!self.dockAutoHidden && [self isEffectiveDockAutoHideEnabled]) {
+            [self scheduleDockAutoHideAfter:3.5];
+        }
     }
 }
 
@@ -1896,13 +1959,15 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
 }
 
 - (void)updateKeyboardPreviewForBundleID:(NSString *)bundleID text:(NSString *)text {
-    if (!self.keyboardVisible || ![self.keyboardView.targetBundleID isEqualToString:bundleID]) return;
-    [self.keyboardView updateTargetName:self.keyboardTargetName previewText:text];
+    if (!self.keyboardVisible || !_keyboardView || ![_keyboardView.targetBundleID isEqualToString:bundleID]) return;
+    [_keyboardView updateTargetName:self.keyboardTargetName previewText:text];
 }
 
 - (void)hideKeyboard {
     self.keyboardVisible = NO;
-    self.keyboardView.hidden = YES;
+    if (_keyboardView) {
+        _keyboardView.hidden = YES;
+    }
 }
 
 #pragma mark - Gestures

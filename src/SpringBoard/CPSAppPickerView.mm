@@ -189,7 +189,7 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
 }
 
 @interface CPSAppPickerView () <UICollectionViewDataSource, UICollectionViewDelegate>
-@property (nonatomic, strong) UIVisualEffectView *blurBg;
+@property (nonatomic, strong) UIView *blurBg;
 @property (nonatomic, strong) UISegmentedControl *targetControl;
 @property (nonatomic, strong) UIView *modePillView;
 @property (nonatomic, strong) UIImageView *modePillIcon;
@@ -221,7 +221,9 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
         self.layer.borderWidth = 1.0;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
 
-        _blurBg = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _blurBg = [[UIView alloc] initWithFrame:CGRectZero];
+        _blurBg.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.13 alpha:0.93];
+        _blurBg.userInteractionEnabled = NO;
         [self addSubview:_blurBg];
 
         _targetControl = [[UISegmentedControl alloc] initWithItems:@[@"Ô Trái", @"Ô Phải", @"Hybrid", @"1 Màn"]];
@@ -505,10 +507,6 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
     id ws = CPSSafeInvoke(wsCls, @"defaultWorkspace");
     NSArray *proxies = CPSSafeInvoke(ws, @"allInstalledApplications");
 
-    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-    BOOL hasIconSel = [[UIImage class] respondsToSelector:iconSel];
-    CGFloat scale = [UIScreen mainScreen].scale;
-
     for (id p in proxies) {
         NSString *bid = CPSAllowedHomeScreenBundleIDFromProxy(p, excludedSet);
         if (!bid.length || [hiddenSet containsObject:bid]) continue;
@@ -520,10 +518,7 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
         NSString *name = CPSSafeInvoke(p, @"localizedName");
         if (!name.length) name = CPSPickerFallbackDisplayName(bid);
 
-        UIImage *icon = nil;
-        if (hasIconSel) {
-            icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)([UIImage class], iconSel, bid, 2, scale);
-        }
+        UIImage *icon = CPSCachedAppIconForBundleID(bid);
         if (!icon) icon = CPSPickerFallbackIcon(bid);
 
         CPSAppItem *item = [[CPSAppItem alloc] init];
@@ -560,6 +555,13 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
     [self.collectionView reloadData];
     CPSLog(@"PICKER", @"Loaded %lu apps (filter=%ld target=%ld hidden=%lu)",
            (unsigned long)list.count, (long)self.filterMode, (long)self.selectedTarget, (unsigned long)hiddenSet.count);
+}
+
+- (void)clearTransientApps {
+    if (self.apps.count > 0) {
+        self.apps = @[];
+        [self.collectionView reloadData];
+    }
 }
 
 - (void)targetChanged:(UISegmentedControl *)sender {

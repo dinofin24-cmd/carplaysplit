@@ -1386,10 +1386,18 @@ static BOOL CPSShouldDeepFreezeNavNow(void) {
     return YES;
 }
 
+static NSInteger gThermalLevel = 0;
+
+static float CPSEffectiveTargetFPS(void) {
+    if (gThermalLevel >= 3) return 15.0f; // Critical
+    if (gThermalLevel >= 2) return 20.0f; // Serious
+    return gIsNavApp ? 24.0f : 30.0f;
+}
+
 static void CPSApplyDisplayLinkAndFreezeState(void) {
     CPSEnsureClientTables();
     BOOL freezeNow = CPSShouldDeepFreezeNavNow();
-    float targetFPS = gIsNavApp ? 24.0f : 30.0f;
+    float targetFPS = CPSEffectiveTargetFPS();
 
     for (CADisplayLink *dl in gTrackedDisplayLinks) {
         if (!dl) continue;
@@ -1820,6 +1828,11 @@ static void CPSApplyYouTubeTraitOverridesToObject(id target, CGFloat widthHint) 
 }
 
 static NSTimer *gYTWatchPollTimer = nil;
+static NSTimeInterval gYTWatchPollInterval = 0.0;
+static NSTimeInterval gYTWatchLastChangeTime = 0.0;
+static NSTimeInterval gYTLastFullScanTime = 0.0;
+static __weak UIView *gYTCachedPlayerView = nil;
+static __weak UIScrollView *gYTCachedRightScroll = nil;
 static NSInteger gYTLastWatchMode = -1;
 static CGRect gYTLastReportedPlayerRect = {0};
 static CGSize gYTLastReportedWinSize = {0};
@@ -1827,6 +1840,18 @@ static CGRect gYTSceneBounds = {0};
 static CGFloat gYTRightScrollExtraInset = 0.0;
 static NSHashTable<UIScrollView *> *gYTInsetTrackedScrollViews = nil;
 static const void *kCPSYTBaseBottomInsetKey = &kCPSYTBaseBottomInsetKey;
+
+static void CPSInspectYouTubeWatchLayoutNow(void);
+
+static void CPSRescheduleYouTubeWatchTimer(NSTimeInterval interval) {
+    if (gYTWatchPollTimer && fabs(gYTWatchPollInterval - interval) < 0.05) return;
+    [gYTWatchPollTimer invalidate];
+    gYTWatchPollTimer = nil;
+    gYTWatchPollInterval = interval;
+    gYTWatchPollTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(__unused NSTimer *t) {
+        CPSInspectYouTubeWatchLayoutNow();
+    }];
+}
 
 static void CPSRestoreAllYouTubeScrollInsets(void) {
     if (!gYTInsetTrackedScrollViews) return;
@@ -1889,6 +1914,7 @@ static void CPSFindYouTubeWatchViews(UIView *view,
                                      UIWindow *win,
                                      NSInteger depth,
                                      CGRect *bestPlayerOut,
+                                     UIView * __strong *bestPlayerViewOut,
                                      BOOL *bestIsWatchAncestorOut,
                                      CGFloat *bestAreaOut,
                                      NSMutableArray<UIScrollView *> *scrollsOut) {
@@ -1925,18 +1951,23 @@ static void CPSFindYouTubeWatchViews(UIView *view,
                     *bestAreaOut = area;
                     *bestPlayerOut = r;
                     *bestIsWatchAncestorOut = inWatch;
+                    if (bestPlayerViewOut) {
+                        *bestPlayerViewOut = view;
+                    }
                 }
             }
         }
     }
 
     for (UIView *sub in view.subviews) {
-        CPSFindYouTubeWatchViews(sub, win, depth + 1, bestPlayerOut, bestIsWatchAncestorOut, bestAreaOut, scrollsOut);
+        CPSFindYouTubeWatchViews(sub, win, depth + 1, bestPlayerOut, bestPlayerViewOut, bestIsWatchAncestorOut, bestAreaOut, scrollsOut);
     }
 }
 
 static void CPSInspectYouTubeWatchLayoutNow(void) {
     if (!gIsYouTube || !gYTiPadActive || !gIsHostedInCarPlay) {
+        gYTCachedPlayerView = nil;
+        gYTCachedRightScroll = nil;
         CPSRestoreAllYouTubeScrollInsets();
         if (gYTLastWatchMode != 0) {
             gYTLastWatchMode = 0;
@@ -1965,28 +1996,55 @@ static void CPSInspectYouTubeWatchLayoutNow(void) {
         gYTSceneBounds = CGRectMake(0, 0, winW, winH);
     }
 
+    NSTimeInterval now = CACurrentMediaTime();
     CGRect bestPlayer = CGRectZero;
     BOOL hasWatchAncestor = NO;
-    CGFloat bestArea = 0.0;
-    NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
-    CPSFindYouTubeWatchViews(targetWin.rootViewController.view ?: targetWin,
-                             targetWin, 0, &bestPlayer, &hasWatchAncestor, &bestArea, scrolls);
-
-    // Find right-column Up Next scrollable list sitting beside the video player
     UIScrollView *rightUpNextScroll = nil;
-    if (!CGRectIsEmpty(bestPlayer)) {
-        CGFloat playerRight = CGRectGetMaxX(bestPlayer);
-        CGFloat bestScrollArea = 0.0;
-        for (UIScrollView *sv in scrolls) {
-            CGRect sr = [sv convertRect:sv.bounds toView:targetWin];
-            if (sr.origin.x >= playerRight - 32.0 && sr.size.width >= 150.0 && sr.size.height >= 180.0) {
-                CGFloat sa = sr.size.width * sr.size.height;
-                if (sa > bestScrollArea) {
-                    bestScrollArea = sa;
-                    rightUpNextScroll = sv;
+    BOOL usedFastPath = NO;
+
+    // O(1) weak cached player fast-path skips 16-level recursive view walk while steady in Watch/Fullscreen
+    UIView *cachedP = gYTCachedPlayerView;
+    if (cachedP && !cachedP.hidden && cachedP.alpha >= 0.05 &&
+        cachedP.window == targetWin && gYTLastWatchMode > 0 &&
+        (now - gYTLastFullScanTime) < 4.5) {
+        CGRect r = [cachedP convertRect:cachedP.bounds toView:targetWin];
+        BOOL isMiniPlayer = (r.origin.y > winH * 0.50 || r.size.width < winW * 0.42);
+        if (CGRectIntersectsRect(r, wb) && r.size.width >= 200.0 && r.size.height >= 110.0 && !isMiniPlayer) {
+            bestPlayer = r;
+            hasWatchAncestor = CPSViewHasWatchAncestor(cachedP);
+            UIScrollView *cachedS = gYTCachedRightScroll;
+            if (cachedS && !cachedS.hidden && cachedS.window == targetWin) {
+                rightUpNextScroll = cachedS;
+            }
+            usedFastPath = YES;
+        }
+    }
+
+    if (!usedFastPath) {
+        CGFloat bestArea = 0.0;
+        UIView *bestPlayerView = nil;
+        NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
+        CPSFindYouTubeWatchViews(targetWin.rootViewController.view ?: targetWin,
+                                 targetWin, 0, &bestPlayer, &bestPlayerView, &hasWatchAncestor, &bestArea, scrolls);
+        gYTCachedPlayerView = bestPlayerView;
+        gYTLastFullScanTime = now;
+
+        // Find right-column Up Next scrollable list sitting beside the video player
+        if (!CGRectIsEmpty(bestPlayer)) {
+            CGFloat playerRight = CGRectGetMaxX(bestPlayer);
+            CGFloat bestScrollArea = 0.0;
+            for (UIScrollView *sv in scrolls) {
+                CGRect sr = [sv convertRect:sv.bounds toView:targetWin];
+                if (sr.origin.x >= playerRight - 32.0 && sr.size.width >= 150.0 && sr.size.height >= 180.0) {
+                    CGFloat sa = sr.size.width * sr.size.height;
+                    if (sa > bestScrollArea) {
+                        bestScrollArea = sa;
+                        rightUpNextScroll = sv;
+                    }
                 }
             }
         }
+        gYTCachedRightScroll = rightUpNextScroll;
     }
 
     NSInteger mode = 0; // 0 = Home / Browse / Search, 1 = Watch 2-Column, 2 = Video Fullscreen
@@ -1997,9 +2055,9 @@ static void CPSInspectYouTubeWatchLayoutNow(void) {
                                bestPlayer.size.height >= 180.0 &&
                                bestPlayer.origin.y <= winH * 0.30);
         if (coversFullscreen) {
-            // Only enter Video Fullscreen (mode 2) once Watch is already at full iPad height (winH >= 550) or already in Watch/FS;
-            // if user tapped a video while on a shorter Browse canvas, promote to mode 1 first so SpringBoard enlarges to 1066x600!
-            if (winH >= 550.0 || gYTLastWatchMode == 1 || gYTLastWatchMode == 2) {
+            // Only enter Video Fullscreen (mode 2) once Watch is already at full iPad height (winH >= 500 for 960x540 canvas)
+            // or already in Watch/FS; if tapped while on a shorter Browse canvas, promote to mode 1 first!
+            if (winH >= 500.0 || gYTLastWatchMode == 1 || gYTLastWatchMode == 2) {
                 mode = 2;
             } else if (hasWatchAncestor) {
                 mode = 1;
@@ -2028,6 +2086,10 @@ static void CPSInspectYouTubeWatchLayoutNow(void) {
                      fabs(bestPlayer.size.height - gYTLastReportedPlayerRect.size.height) > 4.0));
 
     if (changed) {
+        gYTWatchLastChangeTime = now;
+        if (gYTWatchPollTimer) {
+            CPSRescheduleYouTubeWatchTimer(0.35);
+        }
         BOOL modeChanged = (mode != gYTLastWatchMode);
         gYTLastWatchMode = mode;
         gYTLastReportedWinSize = CGSizeMake(winW, winH);
@@ -2043,20 +2105,25 @@ static void CPSInspectYouTubeWatchLayoutNow(void) {
                    bestPlayer.origin.x, bestPlayer.origin.y, bestPlayer.size.width, bestPlayer.size.height,
                    hasWatchAncestor ? 1 : 0, rightUpNextScroll ? 1 : 0, gYTRightScrollExtraInset);
         }
+    } else if (gYTWatchPollTimer && (now - gYTWatchLastChangeTime) > 3.5) {
+        // Steady-state backoff: drop polling from 0.35s to 1.5s (>4x fewer CPU wakeups)
+        CPSRescheduleYouTubeWatchTimer(1.5);
     }
 }
 
 static void CPSSyncYouTubeWatchMonitorTimer(void) {
     if (!gIsYouTube) return;
     BOOL need = (gTweakEnabled && gYTiPadActive && gIsHostedInCarPlay);
-    if (need && !gYTWatchPollTimer) {
-        gYTWatchPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(__unused NSTimer *t) {
-            CPSInspectYouTubeWatchLayoutNow();
-        }];
+    if (need) {
+        gYTWatchLastChangeTime = CACurrentMediaTime();
+        CPSRescheduleYouTubeWatchTimer(0.35);
         CPSInspectYouTubeWatchLayoutNow();
     } else if (!need && gYTWatchPollTimer) {
         [gYTWatchPollTimer invalidate];
         gYTWatchPollTimer = nil;
+        gYTWatchPollInterval = 0.0;
+        gYTCachedPlayerView = nil;
+        gYTCachedRightScroll = nil;
         gYTRightScrollExtraInset = 0.0;
         CPSRestoreAllYouTubeScrollInsets();
         if (gYTLastWatchMode != 0) {
@@ -2195,6 +2262,12 @@ static void CPSStartClientUDPBridge(void) {
                 } else if ([msg isEqualToString:@"FPS_CAP|0"]) {
                     gFPSCapEnabled = NO;
                     CPSApplyDisplayLinkAndFreezeState();
+                } else if ([msg hasPrefix:@"THERMAL|"]) {
+                    NSInteger lvl = [[msg substringFromIndex:8] integerValue];
+                    if (gThermalLevel != lvl) {
+                        gThermalLevel = lvl;
+                        CPSApplyDisplayLinkAndFreezeState();
+                    }
                 } else if ([msg isEqualToString:@"YT_IPAD|1"]) {
                     gYTiPadActive = YES;
                     CPSInstallYouTubeIPadHookIfNeeded();
@@ -2206,6 +2279,7 @@ static void CPSStartClientUDPBridge(void) {
                 } else if ([msg hasPrefix:@"YT_INSET|"]) {
                     gYTRightScrollExtraInset = MAX(0.0, [[msg substringFromIndex:9] doubleValue]);
                     if (gIsYouTube) {
+                        gYTWatchLastChangeTime = CACurrentMediaTime();
                         CPSInspectYouTubeWatchLayoutNow();
                     }
                 } else if ([msg isEqualToString:@"CAM_ARM_RESUME"]) {
@@ -2481,9 +2555,9 @@ static __thread BOOL tInScreenBoundsHook = NO;
         if (CPSShouldDeepFreezeNavNow()) {
             dl.paused = YES;
         } else if (gIsHostedInCarPlay && gFPSCapEnabled) {
-            float fps = gIsNavApp ? 24.0f : 30.0f;
+            float fps = CPSEffectiveTargetFPS();
             if (@available(iOS 15.0, *)) {
-                dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, fps, fps);
+                dl.preferredFrameRateRange = CAFrameRateRangeMake(12.0f, fps, fps);
             } else {
                 dl.preferredFramesPerSecond = (NSInteger)fps;
             }
@@ -2615,6 +2689,80 @@ static __thread BOOL tInScreenBoundsHook = NO;
 
 %end // CLIENT_HOOKS
 
+static BOOL gClientRuntimeActivated = NO;
+
+static BOOL CPSReadCarPlayActiveDarwinState(void) {
+    int tok = -1;
+    BOOL active = NO;
+    if (notify_register_check(kCPSDarwinCarPlayActive, &tok) == NOTIFY_STATUS_OK && tok != -1) {
+        uint64_t val = 0;
+        if (notify_get_state(tok, &val) == NOTIFY_STATUS_OK) {
+            active = (val == 1);
+        }
+        notify_cancel(tok);
+    }
+    return active;
+}
+
+static void CPSActivateClientRuntimeIfNeeded(void) {
+    if (gClientRuntimeActivated) return;
+    gClientRuntimeActivated = YES;
+
+    CPSStartClientUDPBridge();
+    CPSSyncHUDCollectorTimer();
+    if (gIsYouTube) {
+        CPSInstallYouTubeIPadHookIfNeeded();
+        CPSApplyYouTubeTraitsToAllWindows();
+    }
+    if (gIsHUDCandidate) {
+        CPSInstallDynamicCarPlayHUDHooksIfNeeded();
+    }
+
+    // Redundant UIKit observers catch custom search bars (YouTube, Google Maps, Vietmap, Safari WKWebView, Flutter)
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        CPSEmitKeyboardFocusForResponder(n.object);
+    }];
+    [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        CPSEmitKeyboardFocusForResponder(n.object);
+    }];
+    [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CPSEmitKeyboardFocusForResponder(CPSFindActiveEditableResponder());
+        });
+    }];
+    [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+        CPSScheduleKeyboardBlurIfIdle();
+    }];
+    [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+        CPSScheduleKeyboardBlurIfIdle();
+    }];
+    if (gIsNavApp) {
+        [nc addObserverForName:UISceneDidActivateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            CPSApplyDisplayLinkAndFreezeState();
+        }];
+        [nc addObserverForName:UISceneWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            CPSApplyDisplayLinkAndFreezeState();
+        }];
+    }
+    if (gIsVietMapProcess) {
+        [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
+            gVMUpcomingAlerts = nil;
+            gVMStickyAlerts = nil;
+            gVMAdvanceLaneSpec = nil;
+            gVMOverlayLaneSpec = nil;
+            gHUDLastSpeed = -1;
+            gHUDLastLimit = -1;
+            CPSPublishVietMapHUDSnapshot(YES);
+        }];
+    }
+
+    static int sClientPrefsTok = 0;
+    notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
+        CPSQueryPrefsFromSpringBoard();
+    });
+}
+
 %ctor {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
     NSString *path = [[NSBundle mainBundle] bundlePath];
@@ -2658,61 +2806,20 @@ static __thread BOOL tInScreenBoundsHook = NO;
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        CPSStartClientUDPBridge();
-        CPSSyncHUDCollectorTimer();
-        if (gIsYouTube) {
-            CPSInstallYouTubeIPadHookIfNeeded();
-            CPSApplyYouTubeTraitsToAllWindows();
-        }
-        if (gIsHUDCandidate) {
-            CPSInstallDynamicCarPlayHUDHooksIfNeeded();
+        // Zero-Idle: normal user apps skip UDP sockets, dispatch queues, and keyboard observers
+        // until CarPlay/Simulator is actually active. YouTube & HUD apps activate immediately.
+        if (gIsYouTube || gIsHUDCandidate || CPSReadCarPlayActiveDarwinState()) {
+            CPSActivateClientRuntimeIfNeeded();
         }
 
-        // Redundant UIKit observers catch custom search bars (YouTube, Google Maps, Vietmap, Safari WKWebView, Flutter)
-        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-        [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
-            CPSEmitKeyboardFocusForResponder(n.object);
-        }];
-        [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
-            CPSEmitKeyboardFocusForResponder(n.object);
-        }];
-        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                CPSEmitKeyboardFocusForResponder(CPSFindActiveEditableResponder());
-            });
-        }];
-        [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-            CPSScheduleKeyboardBlurIfIdle();
-        }];
-        [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-            CPSScheduleKeyboardBlurIfIdle();
-        }];
-        if (gIsNavApp) {
-            [nc addObserverForName:UISceneDidActivateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-                CPSApplyDisplayLinkAndFreezeState();
-            }];
-            [nc addObserverForName:UISceneWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-                CPSApplyDisplayLinkAndFreezeState();
-            }];
-        }
-        if (gIsVietMapProcess) {
-            [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) {
-                gVMUpcomingAlerts = nil;
-                gVMStickyAlerts = nil;
-                gVMAdvanceLaneSpec = nil;
-                gVMOverlayLaneSpec = nil;
-                gHUDLastSpeed = -1;
-                gHUDLastLimit = -1;
-                CPSPublishVietMapHUDSnapshot(YES);
-            }];
-        }
-
-        static int sClientPrefsTok = 0, sCarPlayActiveTok = 0, sYTiPadTok = 0;
-        notify_register_dispatch(kCPSDarwinPrefsChanged, &sClientPrefsTok, dispatch_get_main_queue(), ^(__unused int t) {
-            CPSQueryPrefsFromSpringBoard();
-        });
+        static int sCarPlayActiveTok = 0, sYTiPadTok = 0;
         notify_register_dispatch(kCPSDarwinCarPlayActive, &sCarPlayActiveTok, dispatch_get_main_queue(), ^(__unused int t) {
-            CPSQueryPrefsFromSpringBoard();
+            if (CPSReadCarPlayActiveDarwinState()) {
+                CPSActivateClientRuntimeIfNeeded();
+                CPSQueryPrefsFromSpringBoard();
+            } else if (gClientRuntimeActivated) {
+                CPSQueryPrefsFromSpringBoard();
+            }
         });
         if (gIsYouTube) {
             notify_register_dispatch(kCPSDarwinYTiPadState, &sYTiPadTok, dispatch_get_main_queue(), ^(__unused int t) {

@@ -13,13 +13,32 @@ static NSString * const kCPSNowPlayingDidUpdateNotification = @"com.carplaysplit
 // Vector Graphics Helpers (Golden Lotus, Shaded Weather Icons, Music Fallback)
 // ============================================================================
 
+static NSCache<NSString *, UIImage *> *CPSBentoGraphicCache(void) {
+    static NSCache<NSString *, UIImage *> *sCache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sCache = [[NSCache alloc] init];
+        sCache.countLimit = 32;
+        sCache.totalCostLimit = 2 * 1024 * 1024;
+    });
+    return sCache;
+}
+
+void CPSPurgeBentoGraphicCaches(void) {
+    [CPSBentoGraphicCache() removeAllObjects];
+}
+
 static UIImage *CPSRenderGoldenLotusImage(CGSize size) {
     if (size.width <= 1.0 || size.height <= 1.0) return nil;
+    NSString *key = [NSString stringWithFormat:@"lotus_%.0fx%.0f", round(size.width), round(size.height)];
+    UIImage *cached = [CPSBentoGraphicCache() objectForKey:key];
+    if (cached) return cached;
+
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.opaque = NO;
-    fmt.scale = 3.0;
+    fmt.scale = 2.0;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef cg = ctx.CGContext;
         CGFloat cx = size.width * 0.5;
         CGFloat by = size.height * 0.86;
@@ -57,6 +76,11 @@ static UIImage *CPSRenderGoldenLotusImage(CGSize size) {
             CGContextRestoreGState(cg);
         }
     }];
+    if (img) {
+        NSUInteger cost = (NSUInteger)(size.width * size.height * 16.0);
+        [CPSBentoGraphicCache() setObject:img forKey:key cost:MAX((NSUInteger)2048, cost)];
+    }
+    return img;
 }
 
 typedef NS_ENUM(NSInteger, CPSWeatherVisualKind) {
@@ -147,7 +171,7 @@ static void CPSDrawCloudShape(CGContextRef cg, CGRect box, BOOL darkCloud) {
                                                   clockwise:YES]];
 
     CGContextSaveGState(cg);
-    CGContextSetShadowWithColor(cg, CGSizeMake(0, 1.5), 3.0, [UIColor colorWithWhite:0.0 alpha:0.35].CGColor);
+    CGContextSetShadowWithColor(cg, CGSizeMake(0, 1.5), 2.5, [UIColor colorWithWhite:0.0 alpha:0.32].CGColor);
     if (darkCloud) {
         [[UIColor colorWithRed:0.74 green:0.81 blue:0.90 alpha:1.0] setFill];
     } else {
@@ -159,13 +183,18 @@ static void CPSDrawCloudShape(CGContextRef cg, CGRect box, BOOL darkCloud) {
 
 UIImage *CPSRenderWeatherGraphic(NSInteger wmoCode, BOOL isDay, CGSize size) {
     if (size.width <= 2.0 || size.height <= 2.0) return nil;
+    CPSWeatherVisualKind kind = CPSVisualKindForWMOCode(wmoCode);
+    NSString *key = [NSString stringWithFormat:@"wx_%ld_%d_%.0fx%.0f",
+                     (long)kind, isDay ? 1 : 0, round(size.width), round(size.height)];
+    UIImage *cached = [CPSBentoGraphicCache() objectForKey:key];
+    if (cached) return cached;
+
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.opaque = NO;
-    fmt.scale = 3.0;
+    fmt.scale = 2.0;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef cg = ctx.CGContext;
-        CPSWeatherVisualKind kind = CPSVisualKindForWMOCode(wmoCode);
         CGFloat w = size.width;
         CGFloat h = size.height;
 
@@ -232,15 +261,24 @@ UIImage *CPSRenderWeatherGraphic(NSInteger wmoCode, BOOL isDay, CGSize size) {
             [bolt fill];
         }
     }];
+    if (img) {
+        NSUInteger cost = (NSUInteger)(size.width * size.height * 16.0);
+        [CPSBentoGraphicCache() setObject:img forKey:key cost:MAX((NSUInteger)2048, cost)];
+    }
+    return img;
 }
 
 static UIImage *CPSRenderMusicPlaceholderImage(CGSize size) {
     if (size.width <= 4.0 || size.height <= 4.0) return nil;
+    NSString *key = [NSString stringWithFormat:@"music_ph_%.0fx%.0f", round(size.width), round(size.height)];
+    UIImage *cached = [CPSBentoGraphicCache() objectForKey:key];
+    if (cached) return cached;
+
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.opaque = YES;
     fmt.scale = 2.0;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextRef cg = ctx.CGContext;
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         CGFloat comps[] = {
@@ -263,6 +301,11 @@ static UIImage *CPSRenderMusicPlaceholderImage(CGSize size) {
             [note drawInRect:CGRectMake((size.width - ns.width) * 0.5, (size.height - ns.height) * 0.5, ns.width, ns.height)];
         }
     }];
+    if (img) {
+        NSUInteger cost = (NSUInteger)(size.width * size.height * 16.0);
+        [CPSBentoGraphicCache() setObject:img forKey:key cost:MAX((NSUInteger)4096, cost)];
+    }
+    return img;
 }
 
 static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
@@ -798,11 +841,14 @@ enum {
 @property (nonatomic, assign) double playbackRate;
 @property (nonatomic, strong) NSDate *infoTimestamp;
 @property (nonatomic, assign) NSUInteger lastArtworkDataHash;
+@property (nonatomic, assign) NSInteger activeMusicCardCount;
 
 @property (nonatomic, assign) CPSMRRegisterNotificationsFn fnRegister;
 @property (nonatomic, assign) CPSMRGetNowPlayingInfoFn fnGetInfo;
 @property (nonatomic, assign) CPSMRGetIsPlayingFn fnGetPlaying;
 @property (nonatomic, assign) CPSMRSendCommandFn fnSendCmd;
+- (void)retainMusicCardUsage;
+- (void)releaseMusicCardUsage;
 @end
 
 @implementation CPSNowPlayingBridge
@@ -827,6 +873,21 @@ enum {
         [self loadMediaRemoteSymbols];
     }
     return self;
+}
+
+- (void)retainMusicCardUsage {
+    self.activeMusicCardCount++;
+    if (self.activeMusicCardCount == 1) {
+        [self refreshNowPlayingState];
+    }
+}
+
+- (void)releaseMusicCardUsage {
+    if (self.activeMusicCardCount > 0) self.activeMusicCardCount--;
+    if (self.activeMusicCardCount == 0) {
+        self.artworkImage = nil;
+        self.lastArtworkDataHash = 0;
+    }
 }
 
 - (void)loadMediaRemoteSymbols {
@@ -855,8 +916,6 @@ enum {
            selector:@selector(handleMediaRemoteNotification:)
                name:@"SBMediaNowPlayingChangedNotification"
              object:nil];
-
-    [self refreshNowPlayingState];
 }
 
 - (void)dealloc {
@@ -867,14 +926,16 @@ enum {
     if (![NSThread isMainThread]) {
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf refreshNowPlayingState];
+            [weakSelf handleMediaRemoteNotification:nil];
         });
         return;
     }
+    if (self.activeMusicCardCount <= 0) return;
     [self refreshNowPlayingState];
 }
 
 - (void)refreshNowPlayingState {
+    if (self.activeMusicCardCount <= 0) return;
     __weak typeof(self) weakSelf = self;
     if (self.fnGetPlaying) {
         self.fnGetPlaying(dispatch_get_main_queue(), ^(Boolean playing) {
@@ -902,6 +963,8 @@ enum {
         self.baseElapsed = 0.0;
         self.playbackRate = 0.0;
         self.infoTimestamp = nil;
+        self.artworkImage = nil;
+        self.lastArtworkDataHash = 0;
         [[NSNotificationCenter defaultCenter] postNotificationName:kCPSNowPlayingDidUpdateNotification object:nil];
         return;
     }
@@ -939,13 +1002,18 @@ enum {
         self.repeatMode = [info[@"kMRMediaRemoteNowPlayingInfoRepeatMode"] integerValue];
     }
 
-    NSData *artData = [info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] isKindOfClass:[NSData class]]
-                    ? (NSData *)info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] : nil;
-    if (artData.length > 0) {
-        NSUInteger h = artData.hash ^ artData.length;
-        if (h != self.lastArtworkDataHash || !self.artworkImage) {
-            self.lastArtworkDataHash = h;
-            self.artworkImage = CPSDownsampleArtworkData(artData, 240.0);
+    if (self.activeMusicCardCount > 0) {
+        NSData *artData = [info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] isKindOfClass:[NSData class]]
+                        ? (NSData *)info[@"kMRMediaRemoteNowPlayingInfoArtworkData"] : nil;
+        if (artData.length > 0) {
+            NSUInteger h = artData.hash ^ artData.length;
+            if (h != self.lastArtworkDataHash || !self.artworkImage) {
+                self.lastArtworkDataHash = h;
+                self.artworkImage = CPSDownsampleArtworkData(artData, 160.0);
+            }
+        } else {
+            self.lastArtworkDataHash = 0;
+            self.artworkImage = nil;
         }
     } else {
         self.lastArtworkDataHash = 0;
@@ -1089,6 +1157,7 @@ enum {
 @property (nonatomic, strong) NSTimer *tickTimer;
 @property (nonatomic, assign) NSInteger lastRenderedWMO;
 @property (nonatomic, assign) BOOL lastRenderedIsDay;
+@property (nonatomic, assign) BOOL countedAsMusicCard;
 
 @end
 
@@ -1132,22 +1201,40 @@ enum {
         [nc addObserver:self selector:@selector(handleExternalContentNotification:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
 
         [self applyModeVisibility];
-        [self refreshContentNow];
     }
     return self;
 }
 
 - (void)dealloc {
+    if (_countedAsMusicCard) {
+        _countedAsMusicCard = NO;
+        [[CPSNowPlayingBridge sharedInstance] releaseMusicCardUsage];
+    }
     [self stopTimers];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)syncMusicBridgeUsage {
+    BOOL needMusic = (self.window != nil && !self.hidden && self.widgetKind == CPSPresetSlotMusicWidget);
+    if (needMusic && !self.countedAsMusicCard) {
+        self.countedAsMusicCard = YES;
+        [[CPSNowPlayingBridge sharedInstance] retainMusicCardUsage];
+    } else if (!needMusic && self.countedAsMusicCard) {
+        self.countedAsMusicCard = NO;
+        [[CPSNowPlayingBridge sharedInstance] releaseMusicCardUsage];
+    }
+}
+
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    [self syncMusicBridgeUsage];
     if (self.window && !self.hidden) {
         [self ensureTimerRunning];
-        [[CPSWeatherService sharedInstance] startPassiveUpdatesIfNeeded];
-        [[CPSNowPlayingBridge sharedInstance] refreshNowPlayingState];
+        if (self.widgetKind == CPSPresetSlotInfoWidget) {
+            [[CPSWeatherService sharedInstance] startPassiveUpdatesIfNeeded];
+        } else {
+            [[CPSNowPlayingBridge sharedInstance] refreshNowPlayingState];
+        }
         [self refreshContentNow];
     } else {
         [self stopTimers];
@@ -1156,6 +1243,7 @@ enum {
 
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
+    [self syncMusicBridgeUsage];
     if (hidden || !self.window) {
         [self stopTimers];
     } else {
@@ -1166,6 +1254,12 @@ enum {
 
 - (void)ensureTimerRunning {
     [self.tickTimer invalidate];
+    self.tickTimer = nil;
+    if (self.hidden || !self.window) return;
+    if (self.widgetKind == CPSPresetSlotMusicWidget && ![CPSNowPlayingBridge sharedInstance].isPlaying) {
+        // Music is paused — zero timer wakeups until playback resumes!
+        return;
+    }
     NSTimeInterval interval = (self.widgetKind == CPSPresetSlotMusicWidget) ? 1.0 : 15.0;
     __weak typeof(self) weakSelf = self;
     self.tickTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(__unused NSTimer *t) {
@@ -1181,6 +1275,10 @@ enum {
 - (void)handlePeriodicTick {
     if (self.hidden || !self.window) return;
     if (self.widgetKind == CPSPresetSlotMusicWidget) {
+        if (![CPSNowPlayingBridge sharedInstance].isPlaying) {
+            [self stopTimers];
+            return;
+        }
         [self updateMusicProgressOnly];
     } else {
         [[CPSWeatherService sharedInstance] requestRefreshIfNeeded];
@@ -1192,6 +1290,7 @@ enum {
     if (_widgetKind == widgetKind) return;
     _widgetKind = widgetKind;
     [self applyModeVisibility];
+    [self syncMusicBridgeUsage];
     if (self.window && !self.hidden) {
         [self ensureTimerRunning];
     }
@@ -1408,15 +1507,20 @@ static NSString *CPSFormatMMSS(NSTimeInterval secs) {
     return [NSString stringWithFormat:@"%02ld:%02ld", (long)m, (long)s];
 }
 
-- (void)handleExternalContentNotification:(__unused NSNotification *)note {
+- (void)handleExternalContentNotification:(NSNotification *)note {
     if (![NSThread isMainThread]) {
+        NSString *name = [note.name copy];
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf handleExternalContentNotification:nil];
+            [weakSelf handleExternalContentNotification:(name ? [NSNotification notificationWithName:name object:nil] : nil)];
         });
         return;
     }
     if (self.hidden || !self.window) return;
+    if (self.widgetKind == CPSPresetSlotMusicWidget &&
+        (!note || [note.name isEqualToString:kCPSNowPlayingDidUpdateNotification])) {
+        [self ensureTimerRunning];
+    }
     [self refreshContentNow];
 }
 
@@ -1437,12 +1541,15 @@ static NSString *CPSFormatMMSS(NSTimeInterval secs) {
 
 - (void)refreshInfoValues {
     NSDate *now = [NSDate date];
-    NSTimeZone *vnTZ = [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"] ?: [NSTimeZone localTimeZone];
-    NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
-    cal.timeZone = vnTZ;
-    NSDateComponents *c = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
-                                           NSCalendarUnitWeekday | NSCalendarUnitHour | NSCalendarUnitMinute)
-                                 fromDate:now];
+    static NSCalendar *sBentoCal = nil;
+    static dispatch_once_t calOnce;
+    dispatch_once(&calOnce, ^{
+        sBentoCal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+        sBentoCal.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"] ?: [NSTimeZone localTimeZone];
+    });
+    NSDateComponents *c = [sBentoCal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
+                                                 NSCalendarUnitWeekday | NSCalendarUnitHour | NSCalendarUnitMinute)
+                                       fromDate:now];
 
     self.clockLabel.text = [NSString stringWithFormat:@"%02ld:%02ld", (long)c.hour, (long)c.minute];
     self.solarDateLabel.text = [NSString stringWithFormat:@"%@, %02ld/%02ld/%04ld",

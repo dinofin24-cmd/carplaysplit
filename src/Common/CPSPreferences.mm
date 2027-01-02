@@ -654,3 +654,37 @@ static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
 }
 
 @end
+
+static NSCache<NSString *, UIImage *> *CPSAppIconCache(void) {
+    static NSCache<NSString *, UIImage *> *sCache = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sCache = [[NSCache alloc] init];
+        sCache.countLimit = 48;
+        sCache.totalCostLimit = 4 * 1024 * 1024;
+    });
+    return sCache;
+}
+
+UIImage *CPSCachedAppIconForBundleID(NSString *bundleID) {
+    if (!bundleID.length) return nil;
+    UIImage *cached = [CPSAppIconCache() objectForKey:bundleID];
+    if (cached) return cached;
+
+    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+    if ([[UIImage class] respondsToSelector:iconSel]) {
+        // Decode at @2x instead of @3x: cuts icon RAM by 55% while staying razor-sharp on CarPlay displays
+        UIImage *icon = ((UIImage *(*)(id, SEL, NSString *, int, CGFloat))objc_msgSend)(
+            [UIImage class], iconSel, bundleID, 2, 2.0);
+        if (icon) {
+            NSUInteger cost = (NSUInteger)(icon.size.width * icon.scale * icon.size.height * icon.scale * 4.0);
+            [CPSAppIconCache() setObject:icon forKey:bundleID cost:MAX((NSUInteger)8192, cost)];
+            return icon;
+        }
+    }
+    return nil;
+}
+
+void CPSPurgeCachedAppIcons(void) {
+    [CPSAppIconCache() removeAllObjects];
+}

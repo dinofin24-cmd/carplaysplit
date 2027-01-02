@@ -172,6 +172,7 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 
 @property (nonatomic, strong) UIImageView *floorSpotlightView;
 @property (nonatomic, strong) UIView *carStageContainer;
+@property (nonatomic, strong) UIImageView *carGroundShadowView;
 @property (nonatomic, strong) UIImageView *carImageView;
 @property (nonatomic, strong) UIView *lightsOverlayView;
 @property (nonatomic, strong) UIImageView *leftDRLGlowView;
@@ -202,6 +203,9 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 @property (nonatomic, strong) NSTimer *clockTimer;
 @property (nonatomic, strong) NSDateFormatter *timeFormatter;
 @property (nonatomic, strong) NSDateFormatter *weekdayFormatter;
+@property (nonatomic, copy) NSString *lastClockText;
+@property (nonatomic, copy) NSString *lastDateLunarText;
+@property (nonatomic, copy) NSString *lastBatteryKey;
 @end
 
 @implementation CPSStandbyView
@@ -226,10 +230,19 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
         [self setupVisualHierarchy];
         [self reloadFromPreferences];
 
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(handleWeatherUpdatedNotification)
-                                                     name:kCPSWeatherDidUpdateNotification
-                                                   object:nil];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self
+               selector:@selector(handleWeatherUpdatedNotification)
+                   name:kCPSWeatherDidUpdateNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleBatteryChangedNotification)
+                   name:UIDeviceBatteryLevelDidChangeNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleBatteryChangedNotification)
+                   name:UIDeviceBatteryStateDidChangeNotification
+                 object:nil];
     }
     return self;
 }
@@ -345,12 +358,16 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     [_carStageContainer addGestureRecognizer:carTap];
     [_leftStageView addSubview:_carStageContainer];
 
+    // Lightweight soft elliptical ground shadow (zero offscreen GPU shadow pass during 60fps 3D motion!)
+    _carGroundShadowView = [[UIImageView alloc] initWithImage:CPSCreateRadialGlowImage(
+        [UIColor colorWithWhite:0.0 alpha:0.64],
+        [UIColor colorWithWhite:0.0 alpha:0.0],
+        96.0)];
+    _carGroundShadowView.userInteractionEnabled = NO;
+    [_carStageContainer addSubview:_carGroundShadowView];
+
     _carImageView = [[UIImageView alloc] init];
     _carImageView.contentMode = UIViewContentModeScaleAspectFit;
-    _carImageView.layer.shadowColor = [UIColor blackColor].CGColor;
-    _carImageView.layer.shadowOpacity = 0.65;
-    _carImageView.layer.shadowRadius = 12.0;
-    _carImageView.layer.shadowOffset = CGSizeMake(0.0, 8.0);
     [_carStageContainer addSubview:_carImageView];
 
     // LED DRL + Lower Projector + Floor Underglow Overlay (tiny cached radial glow sprites)
@@ -475,6 +492,7 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 - (void)reloadFromPreferences {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     _greetingName = prefs.standbyGreetingName.length ? [prefs.standbyGreetingName copy] : @"Tucson 2025";
+    _lastClockText = nil;
     _themeIndex = prefs.standbyThemeIndex % 4;
     if (_themeIndex < 0) _themeIndex = 0;
     _lightsEnabled = prefs.standbyLightsEnabled;
@@ -482,11 +500,15 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     _useCustomPhoto = prefs.standbyUseCustomCarPhoto;
 
     [self applyThemeColors];
-    [self loadCarArtworkIfNeeded];
+    if (self.activeVisible) {
+        [self loadCarArtworkIfNeeded];
+    }
     [self updateLightsAppearanceAnimated:NO];
     [self updateControlButtonStates];
     [self updateMotion3DAnimationState];
-    [self refreshNow];
+    if (self.activeVisible) {
+        [self refreshNow];
+    }
 }
 
 - (void)applyThemeColors {
@@ -711,13 +733,15 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     } else {
         [self stopTimers];
         [self updateMotion3DAnimationState];
+        // Release decoded car PNG from RAM while Standby is hidden
+        self.carImageView.image = nil;
     }
 }
 
 - (void)startTimersIfNeeded {
     if (self.clockTimer) return;
     __weak typeof(self) weakSelf = self;
-    self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *t) {
+    self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:15.0 repeats:YES block:^(__unused NSTimer *t) {
         [weakSelf refreshClockAndBattery];
     }];
 }
@@ -725,6 +749,18 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
 - (void)stopTimers {
     [self.clockTimer invalidate];
     self.clockTimer = nil;
+}
+
+- (void)handleBatteryChangedNotification {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf handleBatteryChangedNotification];
+        });
+        return;
+    }
+    if (!self.activeVisible || self.hidden || !self.window) return;
+    [self refreshBatteryOnly];
 }
 
 - (void)refreshNow {
@@ -739,40 +775,7 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     [self refreshWeatherCard];
 }
 
-- (void)refreshClockAndBattery {
-    NSDate *now = [NSDate date];
-    self.clockLabel.text = [self.timeFormatter stringFromDate:now];
-
-    // Greeting by Vietnam local hour
-    NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
-    cal.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"] ?: [NSTimeZone localTimeZone];
-    NSInteger hour = [cal component:NSCalendarUnitHour fromDate:now];
-    NSString *prefix = @"Chào buổi tối";
-    if (hour >= 5 && hour < 11) {
-        prefix = @"Chào buổi sáng";
-    } else if (hour >= 11 && hour < 14) {
-        prefix = @"Chào buổi trưa";
-    } else if (hour >= 14 && hour < 18) {
-        prefix = @"Chào buổi chiều";
-    }
-    self.greetingLabel.text = [NSString stringWithFormat:@"%@, %@", prefix, self.greetingName ?: @"Tucson 2025"];
-
-    // Solar + Vietnamese Lunar date
-    NSString *solarStr = [self.weekdayFormatter stringFromDate:now];
-    if (solarStr.length > 0) {
-        solarStr = [[[solarStr substringToIndex:1] uppercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]]
-                    stringByAppendingString:[solarStr substringFromIndex:1]];
-    }
-    NSString *solarShort = nil;
-    NSString *lunarShort = nil;
-    CPSFormatCurrentSolarAndLunarVN(now, &solarShort, &lunarShort);
-    if (lunarShort.length > 0) {
-        self.dateLunarLabel.text = [NSString stringWithFormat:@"%@  ·  ÂL %@", solarStr ?: @"", lunarShort];
-    } else {
-        self.dateLunarLabel.text = solarStr ?: @"";
-    }
-
-    // Live iPhone Battery
+- (void)refreshBatteryOnly {
     UIDevice *dev = [UIDevice currentDevice];
     if (!dev.isBatteryMonitoringEnabled) dev.batteryMonitoringEnabled = YES;
     float lvl = dev.batteryLevel;
@@ -780,6 +783,10 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     pct = MIN(MAX(pct, 0), 100);
     UIDeviceBatteryState st = dev.batteryState;
     BOOL charging = (st == UIDeviceBatteryStateCharging || st == UIDeviceBatteryStateFull);
+    NSString *bKey = [NSString stringWithFormat:@"%ld_%d", (long)pct, charging ? 1 : 0];
+    if ([bKey isEqualToString:self.lastBatteryKey]) return;
+    self.lastBatteryKey = bKey;
+
     self.batteryPercentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)pct];
 
     NSString *sym = @"battery.100";
@@ -803,6 +810,51 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     } else {
         self.batteryIconView.tintColor = [UIColor colorWithRed:0.32 green:0.94 blue:0.62 alpha:1.0];
     }
+}
+
+- (void)refreshClockAndBattery {
+    NSDate *now = [NSDate date];
+    NSString *clockTxt = [self.timeFormatter stringFromDate:now] ?: @"";
+    if (![clockTxt isEqualToString:self.lastClockText]) {
+        self.lastClockText = clockTxt;
+        self.clockLabel.text = clockTxt;
+
+        static NSCalendar *sVNCal = nil;
+        static dispatch_once_t calOnce;
+        dispatch_once(&calOnce, ^{
+            sVNCal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+            sVNCal.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"] ?: [NSTimeZone localTimeZone];
+        });
+        NSInteger hour = [sVNCal component:NSCalendarUnitHour fromDate:now];
+        NSString *prefix = @"Chào buổi tối";
+        if (hour >= 5 && hour < 11) {
+            prefix = @"Chào buổi sáng";
+        } else if (hour >= 11 && hour < 14) {
+            prefix = @"Chào buổi trưa";
+        } else if (hour >= 14 && hour < 18) {
+            prefix = @"Chào buổi chiều";
+        }
+        self.greetingLabel.text = [NSString stringWithFormat:@"%@, %@", prefix, self.greetingName ?: @"Tucson 2025"];
+
+        // Solar + Vietnamese Lunar date
+        NSString *solarStr = [self.weekdayFormatter stringFromDate:now];
+        if (solarStr.length > 0) {
+            solarStr = [[[solarStr substringToIndex:1] uppercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]]
+                        stringByAppendingString:[solarStr substringFromIndex:1]];
+        }
+        NSString *solarShort = nil;
+        NSString *lunarShort = nil;
+        CPSFormatCurrentSolarAndLunarVN(now, &solarShort, &lunarShort);
+        NSString *dateTxt = (lunarShort.length > 0)
+            ? [NSString stringWithFormat:@"%@  ·  ÂL %@", solarStr ?: @"", lunarShort]
+            : (solarStr ?: @"");
+        if (![dateTxt isEqualToString:self.lastDateLunarText]) {
+            self.lastDateLunarText = dateTxt;
+            self.dateLunarLabel.text = dateTxt;
+        }
+    }
+
+    [self refreshBatteryOnly];
 }
 
 - (void)handleWeatherUpdatedNotification {
@@ -887,6 +939,13 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     CGFloat w = fit.size.width;
     CGFloat h = fit.size.height;
 
+    CGFloat shW = w * 0.94;
+    CGFloat shH = MAX(14.0, h * 0.22);
+    self.carGroundShadowView.frame = CGRectMake(fit.origin.x + (w - shW) * 0.5,
+                                                CGRectGetMaxY(fit) - shH * 0.62,
+                                                shW,
+                                                shH);
+
     CGFloat lDRL = MAX(18.0, w * 0.13);
     self.leftDRLGlowView.frame = CGRectMake(
         fit.origin.x + w * kCPSTucsonLeftDRLNorm.x - lDRL * 0.5,
@@ -947,6 +1006,7 @@ static CGRect CPSAspectFitImageRect(CGSize imageSize, CGRect containerBounds) {
     CGFloat dotSz = 6.5;
     self.greetingDotView.frame = CGRectMake(8.0, round((pillH - dotSz) * 0.5), dotSz, dotSz);
     self.greetingDotView.layer.cornerRadius = dotSz * 0.5;
+    self.greetingDotView.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:self.greetingDotView.bounds].CGPath;
     self.greetingLabel.font = [UIFont systemFontOfSize:(compact ? 10.0 : 11.0) weight:UIFontWeightSemibold];
     self.greetingLabel.frame = CGRectMake(19.0, 0.0, greetW - 26.0, pillH);
 
