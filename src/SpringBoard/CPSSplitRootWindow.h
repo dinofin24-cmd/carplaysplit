@@ -9,6 +9,7 @@
 #import "CPSCustomDockView.h"
 #import "CPSTrafficHUDView.h"
 #import "CPSBentoWidgetCardView.h"
+#import "CPSStandbyView.h"
 
 @class CPSSplitRootWindow;
 
@@ -46,7 +47,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didChangeCarPlayDockInsets:(UIEdgeInsets)insets;
 @end
 
-@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSUnifiedHomeViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate, CPSBentoWidgetCardViewDelegate>
+@interface CPSSplitRootWindow : NSObject <CPSAppPickerViewDelegate, CPSUnifiedHomeViewDelegate, CPSCustomDockViewDelegate, CPSTrafficHUDViewDelegate, CPSBentoWidgetCardViewDelegate, CPSStandbyViewDelegate>
 
 @property (nonatomic, weak) id<CPSSplitRootWindowDelegate> delegate;
 @property (nonatomic, strong, readonly) UIWindow *nativeWindow;
@@ -63,7 +64,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 @property (nonatomic, assign) NSInteger activePresetIndex; // -1 = none, 0..2 = Mẫu 1..3
 @property (nonatomic, assign) BOOL presetAutoHideDock;
 @property (nonatomic, assign) CPSPresetSlotKind slotAKind; // BentoTop / Hybrid UI / Dual Left
-@property (nonatomic, assign) CPSPresetSlotKind slotBKind; // BentoBottom / Dual Right
+@property (nonatomic, assign) CPSPresetSlotKind slotBKind; // BentoBottom / Dual Right / Standby Bottom
 @property (nonatomic, assign) uint32_t activeInfoFieldMask;
 
 @property (nonatomic, assign) CGRect carContentFrame;   // exact CarPlay area excluding native CarPlay Dock
@@ -75,6 +76,7 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 @property (nonatomic, strong, readonly) CPSPaneController *bottomPane;
 @property (nonatomic, strong, readonly) CPSBentoWidgetCardView *widgetCardA;
 @property (nonatomic, strong, readonly) CPSBentoWidgetCardView *widgetCardB;
+@property (nonatomic, strong, readonly) CPSStandbyView *standbyView;
 @property (nonatomic, strong, readonly) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readonly) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readonly) CPSOnCarKeyboardView *keyboardView;

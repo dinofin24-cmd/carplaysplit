@@ -27,6 +27,7 @@
 @property (nonatomic, assign) CGRect lastYTWatchPlayerRect;
 @property (nonatomic, assign) BOOL gpuWasUnblankedByUs;
 - (void)activateFavoritePresetAtIndex:(NSInteger)presetIndex;
+- (void)activateStandbyMode;
 @end
 
 @implementation CPSSplitManager
@@ -329,13 +330,18 @@ static float (*CPSGetBacklightFn(void))(void) {
 - (void)scheduleAutoLaunchPresetIfConfigured {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     NSInteger autoIdx = prefs.autoLaunchPresetIndex;
-    if (autoIdx < 0 || autoIdx >= (NSInteger)prefs.favoritePresets.count) return;
+    BOOL launchStandby = (autoIdx == kCPSAutoLaunchStandbySentinel);
+    if (!launchStandby && (autoIdx < 0 || autoIdx >= (NSInteger)prefs.favoritePresets.count)) return;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CPSSplitManager *ss = weakSelf;
         if (!ss || !ss.rootWindow) return;
         if (ss.rootWindow.layoutMode == CPSLayoutModeOff && ss.rootWindow.unifiedHomeVisible) {
-            [ss activateFavoritePresetAtIndex:autoIdx];
+            if (launchStandby) {
+                [ss activateStandbyMode];
+            } else {
+                [ss activateFavoritePresetAtIndex:autoIdx];
+            }
         }
     });
 }
@@ -793,6 +799,54 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
            (long)(presetIndex + 1), preset.name, (long)preset.style, preset.splitRatio, preset.autoHideDock ? 1 : 0);
 }
 
+- (void)activateStandbyMode {
+    if (!self.rootWindow) return;
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    [prefs reload];
+
+    CPSSplitRootWindow *window = self.rootWindow;
+    [window hideKeyboard];
+    [window dismissLayoutMenu];
+    [window dismissAppPicker];
+
+    self.splitCollapsedToHome = NO;
+    window.cinemaFullscreenActive = NO;
+    window.unifiedHomeVisible = NO;
+    window.activePresetIndex = -1;
+    window.presetAutoHideDock = NO;
+
+    [window.leftPane teardown];
+    [window.rightPane teardown];
+
+    CPSPresetSlotKind botKind = prefs.standbyBottomKind;
+    if (botKind != CPSPresetSlotUIPhoneApp && botKind != CPSPresetSlotMusicWidget && botKind != CPSPresetSlotInfoWidget) {
+        botKind = CPSPresetSlotMusicWidget;
+    }
+
+    window.layoutMode = CPSLayoutModeStandby;
+    window.slotBKind = botKind;
+    [window.standbyView reloadFromPreferences];
+
+    if (botKind == CPSPresetSlotUIPhoneApp) {
+        NSString *bid = prefs.standbyBottomBundleID.length ? prefs.standbyBottomBundleID : @"com.google.ios.youtube";
+        [window relayoutAnimated:NO];
+        if (![window.bottomPane.bundleIdentifier isEqualToString:bid]) {
+            [window.bottomPane loadApplicationWithBundleID:bid displayName:CPSResolveDisplayNameForBundleID(bid)];
+        }
+    } else {
+        [window.bottomPane teardown];
+    }
+
+    [window relayoutAnimated:YES];
+    [self rebuildHostedSetAndSync];
+    CPSLog(@"STANDBY", @"Activated 3D Standby mode (theme=%ld lights=%d motion3D=%d bottomKind=%ld bid=%@)",
+           (long)prefs.standbyThemeIndex,
+           prefs.standbyLightsEnabled ? 1 : 0,
+           prefs.standbyMotion3DEnabled ? 1 : 0,
+           (long)botKind,
+           prefs.standbyBottomBundleID ?: @"");
+}
+
 #pragma mark - CPSSplitRootWindowDelegate
 
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didChangeSplitRatio:(CGFloat)ratio {
@@ -811,7 +865,12 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
     window.unifiedHomeVisible = NO;
     window.cinemaFullscreenActive = NO;
 
-    if (target == CPSPickerTargetBentoTop) {
+    if (target == CPSPickerTargetStandbyBottom) {
+        [window.bottomPane teardown];
+        window.layoutMode = CPSLayoutModeStandby;
+        window.slotBKind = widgetKind;
+        [[CPSPreferences sharedInstance] updateValue:@(widgetKind) forKey:@"standbyBottomKind"];
+    } else if (target == CPSPickerTargetBentoTop) {
         CPSPaneController *topUIPane = window.hybridNativeOnRight ? window.leftPane : window.rightPane;
         [topUIPane teardown];
         window.layoutMode = CPSLayoutModeBento3;
@@ -1013,6 +1072,24 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
         return;
     }
 
+    if (target == CPSPickerTargetStandbyBottom) {
+        [window.leftPane teardown];
+        [window.rightPane teardown];
+        window.cinemaFullscreenActive = NO;
+        window.layoutMode = CPSLayoutModeStandby;
+        window.slotBKind = CPSPresetSlotUIPhoneApp;
+        CPSPreferences *prefs = [CPSPreferences sharedInstance];
+        prefs.standbyBottomKind = CPSPresetSlotUIPhoneApp;
+        prefs.standbyBottomBundleID = bundleID;
+        [prefs save];
+        [window relayoutAnimated:NO];
+        [window.bottomPane loadApplicationWithBundleID:bundleID displayName:displayName];
+        self.lastFocusedSide = CPSPaneSideBottom;
+        [self rebuildHostedSetAndSync];
+        CPSLog(@"STANDBY", @"Assigned UI Phone app %@ to Standby bottom-right card", bundleID);
+        return;
+    }
+
     if ((target == CPSPickerTargetLeft) && [window.rightPane.bundleIdentifier isEqualToString:bundleID]) {
         [window.rightPane teardown];
     } else if ((target == CPSPickerTargetRight) && [window.leftPane.bundleIdentifier isEqualToString:bundleID]) {
@@ -1076,6 +1153,7 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
         case CPSPickerTargetHybridNative:
         case CPSPickerTargetBentoTop:
         case CPSPickerTargetBentoBottom:
+        case CPSPickerTargetStandbyBottom:
             break;
     }
 
@@ -1133,6 +1211,23 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
             return;
         }
         window.unifiedHomeVisible = NO;
+    }
+
+    // In 3D Standby mode: tapping a Native CarPlay app on real CarPlay launches it natively;
+    // tapping a UI Phone app (or any app on Simulator) opens it right in Standby's bottom-right entertainment card!
+    if (window.layoutMode == CPSLayoutModeStandby) {
+        if (!window.isDebugMainScreen && [self isNativeCarPlayBundleID:bundleID]) {
+            [self splitRootWindow:window didTapUnifiedHomeAppBundleID:bundleID displayName:displayName isNativeCarPlay:YES];
+            return;
+        }
+        if (window.slotBKind == CPSPresetSlotUIPhoneApp && [window.bottomPane.bundleIdentifier isEqualToString:bundleID]) {
+            [window.bottomPane.sceneHost setSceneFocused:YES];
+            self.lastFocusedSide = CPSPaneSideBottom;
+            [self rebuildHostedSetAndSync];
+            return;
+        }
+        [self splitRootWindow:window didSelectBundleID:bundleID displayName:displayName target:CPSPickerTargetStandbyBottom];
+        return;
     }
 
     // In Bento 3-Pane: Native CarPlay apps open in the Large Pane; UI Phone apps open in first UI slot (or Top Card)
@@ -1257,6 +1352,11 @@ static NSString *CPSResolveDisplayNameForBundleID(NSString *bundleID) {
 }
 
 - (void)splitRootWindow:(CPSSplitRootWindow *)window didSelectLayoutModeFromMenu:(CPSLayoutMode)mode {
+    if (mode == CPSLayoutModeStandby) {
+        [self activateStandbyMode];
+        return;
+    }
+
     [window hideKeyboard];
     [window dismissLayoutMenu];
     self.splitCollapsedToHome = NO;
@@ -1446,6 +1546,14 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
         [[CPSIPCBridge sharedInstance] sendCommand:@"MAP_FREEZE|1" toBundleID:closedBid];
     }
 
+    if (self.rootWindow.layoutMode == CPSLayoutModeStandby) {
+        self.rootWindow.slotBKind = CPSPresetSlotMusicWidget;
+        [[CPSPreferences sharedInstance] updateValue:@(CPSPresetSlotMusicWidget) forKey:@"standbyBottomKind"];
+        [self.rootWindow relayoutAnimated:YES];
+        [self rebuildHostedSetAndSync];
+        return;
+    }
+
     if (self.rootWindow.layoutMode == CPSLayoutModeBento3 ||
         (self.rootWindow.layoutMode == CPSLayoutModeHybridLeftNative && self.rootWindow.isDebugMainScreen)) {
         [self.rootWindow relayoutAnimated:YES];
@@ -1475,7 +1583,9 @@ didChooseUnifiedHomeTargetForBundleID:(NSString *)bundleID
 
 - (void)paneControllerDidRequestSwitchApp:(CPSPaneController *)pane {
     CPSPickerTarget t;
-    if (self.rootWindow.layoutMode == CPSLayoutModeBento3) {
+    if (self.rootWindow.layoutMode == CPSLayoutModeStandby) {
+        t = CPSPickerTargetStandbyBottom;
+    } else if (self.rootWindow.layoutMode == CPSLayoutModeBento3) {
         if (pane.side == CPSPaneSideBottom) {
             t = CPSPickerTargetBentoBottom;
         } else if (self.rootWindow.isDebugMainScreen && pane.hybridNativeRole) {

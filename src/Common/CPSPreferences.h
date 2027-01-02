@@ -106,6 +106,15 @@
 @property (nonatomic, copy) NSArray<NSString *> *carPlayAppOrderBundleIDs;     // Custom user order (0..7 = Page 1, 8..15 = Page 2...)
 @property (nonatomic, copy) NSArray<NSString *> *cachedNativeCarPlayBundleIDs; // Last native CarPlay bundle IDs reported by CarPlayApp
 
+// 3D Standby Screen (Tucson 2025 White + Weather/AQI + Entertainment Slot)
+@property (nonatomic, copy) NSString *standbyGreetingName;                     // Default: @"Tucson 2025"
+@property (nonatomic, assign) NSInteger standbyThemeIndex;                     // 0=Midnight Sapphire, 1=Aurora Violet, 2=OLED Titanium, 3=Sunset Amber
+@property (nonatomic, assign) BOOL standbyLightsEnabled;                       // YES (glowing LED DRLs + floor underglow)
+@property (nonatomic, assign) BOOL standbyMotion3DEnabled;                     // YES (subtle 2.5D floating & ambient sheen)
+@property (nonatomic, assign) BOOL standbyUseCustomCarPhoto;                   // NO (uses built-in 2025 Tucson White 3D PNG)
+@property (nonatomic, assign) CPSPresetSlotKind standbyBottomKind;             // CPSPresetSlotMusicWidget or CPSPresetSlotUIPhoneApp
+@property (nonatomic, copy) NSString *standbyBottomBundleID;                   // Default: @"com.google.ios.youtube"
+
 // Testing & Diagnostics
 @property (nonatomic, assign) BOOL debugOnMainScreen;                  // NO (Desk Simulator)
 @property (nonatomic, copy) NSArray<NSString *> *excludedBundleIDs;    // DRM apps (Netflix/AppleTV+/Disney+)

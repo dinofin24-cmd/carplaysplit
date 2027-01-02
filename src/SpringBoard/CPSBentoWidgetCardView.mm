@@ -5,7 +5,7 @@
 #import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
 
-static NSString * const kCPSWeatherDidUpdateNotification = @"com.carplaysplit.internal.weatherDidUpdate";
+NSString * const kCPSWeatherDidUpdateNotification = @"com.carplaysplit.internal.weatherDidUpdate";
 static NSString * const kCPSNowPlayingDidUpdateNotification = @"com.carplaysplit.internal.nowPlayingDidUpdate";
 #define kCPSWeatherCachePath ROOT_PATH_NS(@"/var/mobile/Library/Caches/com.carplaysplit.weather.plist")
 
@@ -157,7 +157,7 @@ static void CPSDrawCloudShape(CGContextRef cg, CGRect box, BOOL darkCloud) {
     CGContextRestoreGState(cg);
 }
 
-static UIImage *CPSRenderWeatherGraphic(NSInteger wmoCode, BOOL isDay, CGSize size) {
+UIImage *CPSRenderWeatherGraphic(NSInteger wmoCode, BOOL isDay, CGSize size) {
     if (size.width <= 2.0 || size.height <= 2.0) return nil;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.opaque = NO;
@@ -290,10 +290,17 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
 @interface CPSWeatherService () <CLLocationManagerDelegate>
 @property (nonatomic, assign, readwrite) BOOL hasWeather;
 @property (nonatomic, assign, readwrite) NSInteger temperatureCelsius;
+@property (nonatomic, assign, readwrite) NSInteger highCelsius;
+@property (nonatomic, assign, readwrite) NSInteger lowCelsius;
+@property (nonatomic, assign, readwrite) NSInteger humidityPercent;
 @property (nonatomic, assign, readwrite) NSInteger wmoWeatherCode;
 @property (nonatomic, assign, readwrite) BOOL isDaytime;
+@property (nonatomic, assign, readwrite) NSInteger usAQI;
+@property (nonatomic, copy, readwrite) NSString *aqiVietnameseLabel;
 @property (nonatomic, copy, readwrite) NSString *conditionVietnamese;
 @property (nonatomic, copy, readwrite) NSString *locationName;
+@property (nonatomic, copy, readwrite) NSString *cityCountryUpper;
+@property (nonatomic, copy, readwrite) NSArray<NSDictionary *> *hourlyForecast;
 
 @property (nonatomic, assign) double lastLatitude;
 @property (nonatomic, assign) double lastLongitude;
@@ -303,10 +310,20 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
 @property (nonatomic, assign) double lastGeocodedLat;
 @property (nonatomic, assign) double lastGeocodedLon;
 @property (nonatomic, assign) BOOL fetchInFlight;
+@property (nonatomic, assign) BOOL aqiInFlight;
 @property (nonatomic, assign) BOOL ipGeoInFlight;
 @property (nonatomic, strong) CLLocationManager *passiveLocManager;
 @property (nonatomic, strong) CLGeocoder *geocoder;
 @end
+
+static NSString *CPSAQILabelForValue(NSInteger aqi) {
+    if (aqi < 0) return @"--";
+    if (aqi <= 50) return @"Tốt";
+    if (aqi <= 100) return @"Trung bình";
+    if (aqi <= 150) return @"Kém";
+    if (aqi <= 200) return @"Xấu";
+    return @"Rất xấu";
+}
 
 @implementation CPSWeatherService
 
@@ -322,11 +339,18 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _temperatureCelsius = 28;
+        _temperatureCelsius = 26;
+        _highCelsius = 29;
+        _lowCelsius = 21;
+        _humidityPercent = 65;
         _wmoWeatherCode = 2;
         _isDaytime = YES;
+        _usAQI = -1;
+        _aqiVietnameseLabel = @"--";
         _conditionVietnamese = @"Trời có mây";
         _locationName = @"Việt Nam";
+        _cityCountryUpper = @"VIỆT NAM";
+        _hourlyForecast = @[];
         [self loadCachedWeather];
     }
     return self;
@@ -339,8 +363,15 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
         _hasWeather = YES;
         _temperatureCelsius = [d[@"temp"] integerValue];
     }
+    if (d[@"high"] != nil) _highCelsius = [d[@"high"] integerValue];
+    if (d[@"low"] != nil) _lowCelsius = [d[@"low"] integerValue];
+    if (d[@"hum"] != nil) _humidityPercent = [d[@"hum"] integerValue];
     if (d[@"code"] != nil) _wmoWeatherCode = [d[@"code"] integerValue];
     if (d[@"isDay"] != nil) _isDaytime = [d[@"isDay"] boolValue];
+    if (d[@"aqi"] != nil) {
+        _usAQI = [d[@"aqi"] integerValue];
+        _aqiVietnameseLabel = CPSAQILabelForValue(_usAQI);
+    }
     if ([d[@"cond"] isKindOfClass:[NSString class]] && [(NSString *)d[@"cond"] length]) {
         _conditionVietnamese = d[@"cond"];
     } else {
@@ -348,6 +379,14 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
     }
     if ([d[@"loc"] isKindOfClass:[NSString class]] && [(NSString *)d[@"loc"] length]) {
         _locationName = d[@"loc"];
+    }
+    if ([d[@"cityUpper"] isKindOfClass:[NSString class]] && [(NSString *)d[@"cityUpper"] length]) {
+        _cityCountryUpper = d[@"cityUpper"];
+    } else if (_locationName.length) {
+        _cityCountryUpper = [_locationName uppercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]];
+    }
+    if ([d[@"hourly"] isKindOfClass:[NSArray class]]) {
+        _hourlyForecast = d[@"hourly"];
     }
     if (d[@"lat"] != nil && d[@"lon"] != nil) {
         double lat = [d[@"lat"] doubleValue];
@@ -363,10 +402,16 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
 - (void)saveCachedWeather {
     NSDictionary *d = @{
         @"temp": @(self.temperatureCelsius),
+        @"high": @(self.highCelsius),
+        @"low": @(self.lowCelsius),
+        @"hum": @(self.humidityPercent),
         @"code": @(self.wmoWeatherCode),
         @"isDay": @(self.isDaytime),
+        @"aqi": @(self.usAQI),
         @"cond": self.conditionVietnamese ?: @"Trời có mây",
         @"loc": self.locationName ?: @"Việt Nam",
+        @"cityUpper": self.cityCountryUpper ?: @"VIỆT NAM",
+        @"hourly": self.hourlyForecast ?: @[],
         @"lat": @(self.lastLatitude),
         @"lon": @(self.lastLongitude)
     };
@@ -462,16 +507,65 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
         if (!best.length) best = pm.subAdministrativeArea;
         if (!best.length) best = pm.locality;
         if (!best.length) best = pm.administrativeArea;
+        NSString *city = pm.locality.length ? pm.locality : (pm.administrativeArea.length ? pm.administrativeArea : best);
+        NSString *country = pm.country.length ? pm.country : @"Việt Nam";
+        NSString *upperFull = city.length
+            ? [[NSString stringWithFormat:@"%@, %@", city, country] uppercaseStringWithLocale:viLocale]
+            : @"VIỆT NAM";
         if (best.length) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (!strongSelf) return;
                 strongSelf.locationName = best;
+                strongSelf.cityCountryUpper = upperFull;
                 [strongSelf saveCachedWeather];
                 [[NSNotificationCenter defaultCenter] postNotificationName:kCPSWeatherDidUpdateNotification object:nil];
             });
         }
     }];
+}
+
+- (void)fetchAQIIfNeeded {
+    if (self.aqiInFlight || !self.hasCoordinate) return;
+    self.aqiInFlight = YES;
+    NSString *urlStr = [NSString stringWithFormat:
+                        @"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.4f&longitude=%.4f&current=us_aqi&timezone=auto",
+                        self.lastLatitude, self.lastLongitude];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        self.aqiInFlight = NO;
+        return;
+    }
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 8.0;
+    cfg.timeoutIntervalForResource = 10.0;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [session dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
+        NSInteger parsedAQI = -1;
+        if (!err && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *cur = obj[@"current"];
+                if ([cur isKindOfClass:[NSDictionary class]] && [cur[@"us_aqi"] respondsToSelector:@selector(doubleValue)]) {
+                    parsedAQI = MAX(0, (NSInteger)llround([cur[@"us_aqi"] doubleValue]));
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.aqiInFlight = NO;
+            if (parsedAQI >= 0) {
+                strongSelf.usAQI = parsedAQI;
+                strongSelf.aqiVietnameseLabel = CPSAQILabelForValue(parsedAQI);
+                [strongSelf saveCachedWeather];
+                [[NSNotificationCenter defaultCenter] postNotificationName:kCPSWeatherDidUpdateNotification object:nil];
+            }
+        });
+        [session finishTasksAndInvalidate];
+    }];
+    [task resume];
 }
 
 - (void)requestRefreshIfNeeded {
@@ -495,13 +589,15 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
 
     self.fetchInFlight = YES;
     NSString *urlStr = [NSString stringWithFormat:
-                        @"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&timezone=auto",
+                        @"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code,is_day&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto",
                         self.lastLatitude, self.lastLongitude];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         self.fetchInFlight = NO;
         return;
     }
+
+    [self fetchAQIIfNeeded];
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.timeoutIntervalForRequest = 8.0;
@@ -516,6 +612,70 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
             if ([obj isKindOfClass:[NSDictionary class]]) json = obj;
         }
         NSDictionary *cur = [json[@"current"] isKindOfClass:[NSDictionary class]] ? json[@"current"] : nil;
+        NSDictionary *daily = [json[@"daily"] isKindOfClass:[NSDictionary class]] ? json[@"daily"] : nil;
+        NSDictionary *hourly = [json[@"hourly"] isKindOfClass:[NSDictionary class]] ? json[@"hourly"] : nil;
+
+        NSInteger hiC = 0, loC = 0;
+        BOOL hasHiLo = NO;
+        if (daily) {
+            NSArray *hiArr = [daily[@"temperature_2m_max"] isKindOfClass:[NSArray class]] ? daily[@"temperature_2m_max"] : nil;
+            NSArray *loArr = [daily[@"temperature_2m_min"] isKindOfClass:[NSArray class]] ? daily[@"temperature_2m_min"] : nil;
+            if (hiArr.count > 0 && loArr.count > 0 &&
+                [hiArr[0] respondsToSelector:@selector(doubleValue)] &&
+                [loArr[0] respondsToSelector:@selector(doubleValue)]) {
+                hiC = (NSInteger)llround([hiArr[0] doubleValue]);
+                loC = (NSInteger)llround([loArr[0] doubleValue]);
+                hasHiLo = YES;
+            }
+        }
+
+        NSMutableArray<NSDictionary *> *fiveHours = [NSMutableArray arrayWithCapacity:5];
+        if (cur && cur[@"temperature_2m"] != nil) {
+            NSInteger curTemp = (NSInteger)llround([cur[@"temperature_2m"] doubleValue]);
+            NSInteger curCode = [cur[@"weather_code"] integerValue];
+            BOOL curDay = (cur[@"is_day"] != nil) ? ([cur[@"is_day"] integerValue] != 0) : YES;
+            [fiveHours addObject:@{
+                @"label": @"NAY",
+                @"temp": @(curTemp),
+                @"code": @(curCode),
+                @"isDay": @(curDay)
+            }];
+
+            NSArray *hTimes = [hourly[@"time"] isKindOfClass:[NSArray class]] ? hourly[@"time"] : nil;
+            NSArray *hTemps = [hourly[@"temperature_2m"] isKindOfClass:[NSArray class]] ? hourly[@"temperature_2m"] : nil;
+            NSArray *hCodes = [hourly[@"weather_code"] isKindOfClass:[NSArray class]] ? hourly[@"weather_code"] : nil;
+            NSString *curTimeStr = [cur[@"time"] isKindOfClass:[NSString class]] ? cur[@"time"] : nil;
+            NSString *curHourPrefix = (curTimeStr.length >= 13) ? [curTimeStr substringToIndex:13] : nil;
+
+            NSUInteger startIdx = NSNotFound;
+            if (hTimes.count && curHourPrefix.length) {
+                for (NSUInteger i = 0; i < hTimes.count; i++) {
+                    NSString *ts = [hTimes[i] isKindOfClass:[NSString class]] ? hTimes[i] : nil;
+                    if (ts.length >= 13 && [[ts substringToIndex:13] isEqualToString:curHourPrefix]) {
+                        startIdx = i + 1;
+                        break;
+                    }
+                }
+            }
+            if (startIdx != NSNotFound) {
+                for (NSUInteger k = 0; k < 4; k++) {
+                    NSUInteger idx = startIdx + k;
+                    if (idx >= hTimes.count || idx >= hTemps.count || idx >= hCodes.count) break;
+                    NSString *ts = [hTimes[idx] isKindOfClass:[NSString class]] ? hTimes[idx] : @"";
+                    NSInteger hr = (ts.length >= 13) ? [[ts substringWithRange:NSMakeRange(11, 2)] integerValue] : 12;
+                    NSInteger tVal = [hTemps[idx] respondsToSelector:@selector(doubleValue)] ? (NSInteger)llround([hTemps[idx] doubleValue]) : curTemp;
+                    NSInteger cVal = [hCodes[idx] respondsToSelector:@selector(integerValue)] ? [hCodes[idx] integerValue] : curCode;
+                    BOOL hDay = (hr >= 6 && hr < 18);
+                    [fiveHours addObject:@{
+                        @"label": [NSString stringWithFormat:@"%ldH", (long)hr],
+                        @"temp": @(tVal),
+                        @"code": @(cVal),
+                        @"isDay": @(hDay)
+                    }];
+                }
+            }
+        }
+
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
@@ -524,9 +684,19 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
                 strongSelf.lastWeatherFetchTime = CACurrentMediaTime();
                 strongSelf.hasWeather = YES;
                 strongSelf.temperatureCelsius = (NSInteger)llround([cur[@"temperature_2m"] doubleValue]);
+                if (cur[@"relative_humidity_2m"] != nil && [cur[@"relative_humidity_2m"] respondsToSelector:@selector(doubleValue)]) {
+                    strongSelf.humidityPercent = (NSInteger)llround([cur[@"relative_humidity_2m"] doubleValue]);
+                }
+                if (hasHiLo) {
+                    strongSelf.highCelsius = hiC;
+                    strongSelf.lowCelsius = loC;
+                }
                 strongSelf.wmoWeatherCode = [cur[@"weather_code"] integerValue];
                 strongSelf.isDaytime = (cur[@"is_day"] != nil) ? ([cur[@"is_day"] integerValue] != 0) : YES;
                 strongSelf.conditionVietnamese = CPSVietnameseConditionForWMOCode(strongSelf.wmoWeatherCode, strongSelf.isDaytime);
+                if (fiveHours.count > 0) {
+                    strongSelf.hourlyForecast = [fiveHours copy];
+                }
                 [strongSelf saveCachedWeather];
                 [[NSNotificationCenter defaultCenter] postNotificationName:kCPSWeatherDidUpdateNotification object:nil];
             }
@@ -562,6 +732,7 @@ static UIImage *CPSDownsampleArtworkData(NSData *data, CGFloat maxPixelSize) {
             if (fabs(lat) > 0.01 || fabs(lon) > 0.01) {
                 if (city.length && ([strongSelf.locationName isEqualToString:@"Việt Nam"] || !strongSelf.locationName.length)) {
                     strongSelf.locationName = city;
+                    strongSelf.cityCountryUpper = [[NSString stringWithFormat:@"%@, VIỆT NAM", city] uppercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"vi_VN"]];
                 }
                 [strongSelf updateCoordinateLatitude:lat longitude:lon];
             } else if (!strongSelf.hasCoordinate) {

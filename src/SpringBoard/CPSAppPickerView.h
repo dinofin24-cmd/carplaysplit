@@ -9,7 +9,8 @@ typedef NS_ENUM(NSInteger, CPSPickerTarget) {
     CPSPickerTargetFull = 3,          // Single 1-Screen / Cinema (UI Phone)
     CPSPickerTargetHybridNative = 4,  // Hybrid / Bento Large Native CarPlay pane
     CPSPickerTargetBentoTop = 5,      // Bento 3-Pane Top Stacked Card (UI Phone / Widget)
-    CPSPickerTargetBentoBottom = 6    // Bento 3-Pane Bottom Stacked Card (UI Phone / Widget)
+    CPSPickerTargetBentoBottom = 6,   // Bento 3-Pane Bottom Stacked Card (UI Phone / Widget)
+    CPSPickerTargetStandbyBottom = 7  // 3D Standby Right-Bottom Entertainment Card (Music Widget / UI Phone)
 };
 
 typedef NS_ENUM(NSInteger, CPSAppPickerFilterMode) {

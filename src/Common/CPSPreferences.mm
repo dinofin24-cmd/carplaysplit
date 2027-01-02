@@ -261,6 +261,13 @@
     _carPlayHiddenBundleIDs = @[];
     _carPlayAppOrderBundleIDs = @[];
     _cachedNativeCarPlayBundleIDs = @[];
+    _standbyGreetingName = @"Tucson 2025";
+    _standbyThemeIndex = 0;
+    _standbyLightsEnabled = YES;
+    _standbyMotion3DEnabled = YES;
+    _standbyUseCustomCarPhoto = NO;
+    _standbyBottomKind = CPSPresetSlotMusicWidget;
+    _standbyBottomBundleID = @"com.google.ios.youtube";
     _excludedBundleIDs = @[
         @"com.netflix.Netflix",
         @"com.hulu.plus",
@@ -326,7 +333,7 @@ static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
         }
         if (d[@"autoLaunchPresetIndex"] != nil) {
             NSInteger idx = [d[@"autoLaunchPresetIndex"] integerValue];
-            if (idx >= 0 && idx < (NSInteger)_favoritePresets.count) {
+            if (idx == kCPSAutoLaunchStandbySentinel || (idx >= 0 && idx < (NSInteger)_favoritePresets.count)) {
                 _autoLaunchPresetIndex = idx;
             } else {
                 _autoLaunchPresetIndex = -1;
@@ -407,6 +414,29 @@ static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
             _cachedNativeCarPlayBundleIDs = @[];
         }
 
+        if ([d[@"standbyGreetingName"] isKindOfClass:[NSString class]]) {
+            NSString *g = [(NSString *)d[@"standbyGreetingName"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            _standbyGreetingName = g.length ? g : @"Tucson 2025";
+        }
+        if (d[@"standbyThemeIndex"] != nil) {
+            NSInteger ti = [d[@"standbyThemeIndex"] integerValue];
+            _standbyThemeIndex = (ti >= 0 && ti <= 3) ? ti : 0;
+        }
+        if (d[@"standbyLightsEnabled"] != nil) _standbyLightsEnabled = [d[@"standbyLightsEnabled"] boolValue];
+        if (d[@"standbyMotion3DEnabled"] != nil) _standbyMotion3DEnabled = [d[@"standbyMotion3DEnabled"] boolValue];
+        if (d[@"standbyUseCustomCarPhoto"] != nil) _standbyUseCustomCarPhoto = [d[@"standbyUseCustomCarPhoto"] boolValue];
+        if (d[@"standbyBottomKind"] != nil) {
+            NSInteger bk = [d[@"standbyBottomKind"] integerValue];
+            if (bk == CPSPresetSlotUIPhoneApp || bk == CPSPresetSlotInfoWidget || bk == CPSPresetSlotMusicWidget) {
+                _standbyBottomKind = (CPSPresetSlotKind)bk;
+            } else {
+                _standbyBottomKind = CPSPresetSlotMusicWidget;
+            }
+        }
+        if ([d[@"standbyBottomBundleID"] isKindOfClass:[NSString class]]) {
+            _standbyBottomBundleID = d[@"standbyBottomBundleID"];
+        }
+
         if (d[@"debugOnMainScreen"] != nil) _debugOnMainScreen = [d[@"debugOnMainScreen"] boolValue];
         if ([d[@"excludedBundleIDs"] isKindOfClass:[NSArray class]]) _excludedBundleIDs = d[@"excludedBundleIDs"];
     }
@@ -421,7 +451,8 @@ static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
                 if (presetDicts.count >= kCPSMaxFavoritePresets) break;
             }
         }
-        NSInteger safeAutoIdx = (self.autoLaunchPresetIndex >= 0 && self.autoLaunchPresetIndex < (NSInteger)presetDicts.count)
+        NSInteger safeAutoIdx = (self.autoLaunchPresetIndex == kCPSAutoLaunchStandbySentinel ||
+                                 (self.autoLaunchPresetIndex >= 0 && self.autoLaunchPresetIndex < (NSInteger)presetDicts.count))
                               ? self.autoLaunchPresetIndex : -1;
         return @{
             @"enabled": @(self.enabled),
@@ -462,6 +493,13 @@ static NSArray<NSString *> *CPSSanitizeUniqueStringArray(id raw) {
             @"carPlayHiddenBundleIDs": self.carPlayHiddenBundleIDs ?: @[],
             @"carPlayAppOrderBundleIDs": self.carPlayAppOrderBundleIDs ?: @[],
             @"cachedNativeCarPlayBundleIDs": self.cachedNativeCarPlayBundleIDs ?: @[],
+            @"standbyGreetingName": self.standbyGreetingName ?: @"Tucson 2025",
+            @"standbyThemeIndex": @(self.standbyThemeIndex),
+            @"standbyLightsEnabled": @(self.standbyLightsEnabled),
+            @"standbyMotion3DEnabled": @(self.standbyMotion3DEnabled),
+            @"standbyUseCustomCarPhoto": @(self.standbyUseCustomCarPhoto),
+            @"standbyBottomKind": @(self.standbyBottomKind),
+            @"standbyBottomBundleID": self.standbyBottomBundleID ?: @"",
             @"debugOnMainScreen": @(self.debugOnMainScreen),
             @"excludedBundleIDs": self.excludedBundleIDs ?: @[]
         };

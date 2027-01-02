@@ -11,7 +11,7 @@
 #import <notify.h>
 #import <rootless.h>
 
-#define kCPSVersionString @"0.6.1"
+#define kCPSVersionString @"0.6.2"
 
 // ============================================================================
 // Rootless-safe Paths & Localhost IPC Ports
@@ -21,6 +21,10 @@
 #define kCPSLogFilePath           ROOT_PATH_NS(@"/var/mobile/Library/Logs/CarPlaySplit.log")
 #define kCPSProbeSBPath           ROOT_PATH_NS(@"/var/mobile/Library/Logs/CarPlaySplit_Probe_SpringBoard.txt")
 #define kCPSProbeCPPath           ROOT_PATH_NS(@"/var/mobile/Library/Logs/CarPlaySplit_Probe_CarPlayApp.txt")
+#define kCPSStandbyCarAssetPath   ROOT_PATH_NS(@"/Library/Application Support/CarPlaySplit/tucson_2025_white.png")
+#define kCPSStandbyCustomCarPath  ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.carplaysplit.standby_car.png")
+
+static const NSInteger kCPSAutoLaunchStandbySentinel = -2;
 
 #define kCPSUDPPortSpringBoard    49821
 #define kCPSUDPPortCarPlayApp     49823
@@ -47,7 +51,8 @@ typedef NS_ENUM(NSInteger, CPSLayoutMode) {
     CPSLayoutModeSingle = 1,            // Single Phone App (with optional Cinema Full-Screen)
     CPSLayoutModeDualSplit = 2,         // Dual Split: Left UI/Widget + Right UI/Widget
     CPSLayoutModeHybridLeftNative = 3,  // Hybrid Split: Native CarPlay + UI App / Widget
-    CPSLayoutModeBento3 = 4             // Bento 3-Pane: Large Native CarPlay + 2 Stacked Frosted Sapphire Cards
+    CPSLayoutModeBento3 = 4,            // Bento 3-Pane: Large Native CarPlay + 2 Stacked Frosted Sapphire Cards
+    CPSLayoutModeStandby = 5            // 3D Standby Screen (Tucson 2025 3D + Weather/AQI + Entertainment Slot)
 };
 
 typedef NS_ENUM(NSInteger, CPSPresetLayoutStyle) {

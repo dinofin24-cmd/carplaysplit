@@ -15,7 +15,17 @@
     __weak typeof(self) weakSelf = self;
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
 
-    // Section 0: Mẫu Yêu Thích (Tối đa 3 mẫu — Bento 3 Ô / Hybrid / Chia đôi)
+    // Section 0: Mẫu Yêu Thích & Màn Hình Chờ 3D
+    CPSSettingRow *standbyRow = [CPSSettingRow modalRow:@"Màn hình chờ 3D (Tucson 2025)"
+                                                 symbol:@"car.fill"
+                                                   tint:CPSOLEDSkyBlue()
+                                                 detail:^NSString * {
+        CPSPreferences *p = [CPSPreferences sharedInstance];
+        return p.standbyGreetingName.length ? p.standbyGreetingName : @"Tucson 2025";
+    } onTap:^{
+        CPSPresentOLEDModal(weakSelf, [[CPSStandbySettingsModalController alloc] init]);
+    }];
+
     CPSSettingRow *managePresetsRow = [CPSSettingRow modalRow:@"Quản lý & Tạo Mẫu yêu thích"
                                                        symbol:@"star.fill"
                                                          tint:[UIColor systemYellowColor]
@@ -32,6 +42,9 @@
                                                           detail:^NSString * {
         CPSPreferences *p = [CPSPreferences sharedInstance];
         NSInteger idx = p.autoLaunchPresetIndex;
+        if (idx == kCPSAutoLaunchStandbySentinel) {
+            return @"Màn chờ 3D";
+        }
         if (idx >= 0 && idx < (NSInteger)p.favoritePresets.count) {
             CPSFavoritePreset *fp = p.favoritePresets[(NSUInteger)idx];
             return [NSString stringWithFormat:@"★ %@", fp.name ?: @"Mẫu"];
@@ -46,9 +59,17 @@
                                                                     message:@"Chọn giao diện tự động mở ngay khi cắm CarPlay."
                                                              preferredStyle:UIAlertControllerStyleActionSheet];
         ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        NSString *homeTitle = (p.autoLaunchPresetIndex < 0) ? @"✓ Không (Trang chủ ứng dụng)" : @"Không (Trang chủ ứng dụng)";
+        NSString *homeTitle = (p.autoLaunchPresetIndex == -1) ? @"✓ Trang chủ ứng dụng" : @"Trang chủ ứng dụng";
         [ac addAction:[UIAlertAction actionWithTitle:homeTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             [[CPSPreferences sharedInstance] updateValue:@(-1) forKey:@"autoLaunchPresetIndex"];
+            [ss rebuildSections];
+            [ss.tableView reloadData];
+        }]];
+        NSString *standbyTitle = (p.autoLaunchPresetIndex == kCPSAutoLaunchStandbySentinel)
+            ? @"✓ Màn hình chờ 3D (Tucson 2025)"
+            : @"Màn hình chờ 3D (Tucson 2025)";
+        [ac addAction:[UIAlertAction actionWithTitle:standbyTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            [[CPSPreferences sharedInstance] updateValue:@(kCPSAutoLaunchStandbySentinel) forKey:@"autoLaunchPresetIndex"];
             [ss rebuildSections];
             [ss.tableView reloadData];
         }]];
@@ -71,9 +92,9 @@
         [ss presentViewController:ac animated:YES completion:nil];
     }];
 
-    CPSSettingSection *presetSec = [CPSSettingSection sectionWithHeader:@"MẪU YÊU THÍCH (TỐI ĐA 3 MẪU)"
-                                                                 footer:@"Tạo tối đa 3 mẫu bố cục cá nhân (Bento 3 Ô, Hybrid hoặc Chia đôi), tự do gắn app, Thẻ Thông Tin (Giờ, Âm lịch, Thời tiết, Nhiệt độ iPhone) và Thẻ Nhạc. Gọi nhanh trực tiếp trong nút Bố cục trên màn hình xe."
-                                                                   rows:@[managePresetsRow, autoLaunchPresetRow]];
+    CPSSettingSection *presetSec = [CPSSettingSection sectionWithHeader:@"MÀN HÌNH CHỜ 3D & MẪU YÊU THÍCH"
+                                                                 footer:@"Bấm nút Bố cục → Màn chờ trên màn hình xe để bật Màn hình chờ 3D (Tucson 2025 + Thời tiết AQI 5 giờ + Ô Nhạc/App giải trí), hoặc chọn tự động mở ngay khi cắm CarPlay."
+                                                                   rows:@[standbyRow, managePresetsRow, autoLaunchPresetRow]];
 
     // Section 1: Bố cục Chia Đôi CarPlay
     CPSSettingRow *modeRow = [CPSSettingRow segmentRow:@"Chế độ chia mặc định"

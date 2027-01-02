@@ -26,6 +26,9 @@
 @interface CPSCarPlayAppsManagerModalController : UITableViewController <UISearchBarDelegate>
 @end
 
+@interface CPSStandbySettingsModalController : UITableViewController <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+@end
+
 // Tab 2 Modals
 @interface CPSHUDSignsController : UITableViewController
 @end

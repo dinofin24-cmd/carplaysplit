@@ -390,6 +390,9 @@ static NSInteger CPSPickerPriorityRank(NSString *bid, BOOL isNative) {
             case CPSPickerTargetBentoBottom:
                 slotTxt = @"Bento Ô Dưới — App UI Phone hoặc Thẻ";
                 break;
+            case CPSPickerTargetStandbyBottom:
+                slotTxt = @"Màn chờ — Thẻ Nhạc hoặc App UI Phone";
+                break;
         }
         self.modePillView.backgroundColor = [UIColor colorWithRed:0.08 green:0.26 blue:0.48 alpha:0.86];
         self.modePillView.layer.borderColor = [UIColor colorWithRed:0.38 green:0.74 blue:1.0 alpha:0.75].CGColor;

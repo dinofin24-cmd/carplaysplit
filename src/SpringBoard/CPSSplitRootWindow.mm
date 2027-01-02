@@ -99,6 +99,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong, readwrite) CPSPaneController *bottomPane;
 @property (nonatomic, strong, readwrite) CPSBentoWidgetCardView *widgetCardA;
 @property (nonatomic, strong, readwrite) CPSBentoWidgetCardView *widgetCardB;
+@property (nonatomic, strong, readwrite) CPSStandbyView *standbyView;
 @property (nonatomic, strong, readwrite) CPSUnifiedHomeView *unifiedHomeView;
 @property (nonatomic, strong, readwrite) CPSCinemaControlBarView *cinemaBar;
 @property (nonatomic, strong, readwrite) CPSOnCarKeyboardView *keyboardView;
@@ -126,6 +127,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) UIButton *layoutHybridBtn;
 @property (nonatomic, strong) UIButton *layoutDualBtn;
 @property (nonatomic, strong) UIButton *layoutSingleBtn;
+@property (nonatomic, strong) UIButton *layoutStandbyBtn;
 @property (nonatomic, strong) UIView *layoutMenuRowDivider;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *presetMenuButtons;
 @property (nonatomic, assign) BOOL layoutMenuVisible;
@@ -134,6 +136,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) NSTimer *chromeAutoHideTimer;
 @property (nonatomic, assign) NSTimeInterval lastTouchNotifyTS;
 @property (nonatomic, assign) BOOL dockAutoHidden;
+@property (nonatomic, assign) BOOL standbyDockCollapsed;
 @property (nonatomic, assign) BOOL wasYouTubeAutoHidingDock;
 @property (nonatomic, assign) BOOL wasPresetAutoHidingDock;
 @property (nonatomic, strong) NSTimer *dockAutoHideTimer;
@@ -309,6 +312,11 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _widgetCardB.slotTag = 2;
     _widgetCardB.hidden = YES;
     [_canvasView addSubview:_widgetCardB];
+
+    _standbyView = [[CPSStandbyView alloc] initWithFrame:CGRectZero];
+    _standbyView.delegate = self;
+    _standbyView.hidden = YES;
+    [_canvasView addSubview:_standbyView];
 
     _unifiedHomeView = [[CPSUnifiedHomeView alloc] initWithFrame:CGRectZero];
     _unifiedHomeView.delegate = self;
@@ -541,13 +549,24 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     _layoutSingleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [_layoutSingleBtn setImage:[UIImage systemImageNamed:@"rectangle.fill" withConfiguration:optCfg] forState:UIControlStateNormal];
     [_layoutSingleBtn setTitle:@" 1 Màn" forState:UIControlStateNormal];
-    _layoutSingleBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    _layoutSingleBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
     _layoutSingleBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
-    _layoutSingleBtn.titleLabel.minimumScaleFactor = 0.80;
+    _layoutSingleBtn.titleLabel.minimumScaleFactor = 0.78;
     _layoutSingleBtn.layer.cornerRadius = 10.0;
     _layoutSingleBtn.clipsToBounds = YES;
     [_layoutSingleBtn addTarget:self action:@selector(handleSelectSingleLayout) forControlEvents:UIControlEventTouchUpInside];
     [_layoutMenuView addSubview:_layoutSingleBtn];
+
+    _layoutStandbyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_layoutStandbyBtn setImage:[UIImage systemImageNamed:@"car.fill" withConfiguration:optCfg] forState:UIControlStateNormal];
+    [_layoutStandbyBtn setTitle:@" Màn chờ" forState:UIControlStateNormal];
+    _layoutStandbyBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    _layoutStandbyBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    _layoutStandbyBtn.titleLabel.minimumScaleFactor = 0.75;
+    _layoutStandbyBtn.layer.cornerRadius = 10.0;
+    _layoutStandbyBtn.clipsToBounds = YES;
+    [_layoutStandbyBtn addTarget:self action:@selector(handleSelectStandbyLayout) forControlEvents:UIControlEventTouchUpInside];
+    [_layoutMenuView addSubview:_layoutStandbyBtn];
 
     _layoutMenuRowDivider = [[UIView alloc] initWithFrame:CGRectZero];
     _layoutMenuRowDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
@@ -660,6 +679,10 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
         case CPSLayoutModeDualSplit:
             return (!self.leftPane.view.hidden && CGRectContainsPoint(self.leftPane.view.frame, pt)) ||
                    (!self.rightPane.view.hidden && CGRectContainsPoint(self.rightPane.view.frame, pt));
+        case CPSLayoutModeStandby:
+            return (!self.standbyView.hidden && CGRectContainsPoint(self.standbyView.frame, pt)) ||
+                   (!self.bottomPane.view.hidden && CGRectContainsPoint(self.bottomPane.view.frame, pt)) ||
+                   (!self.widgetCardB.hidden && CGRectContainsPoint(self.widgetCardB.frame, pt));
     }
     return NO;
 }
@@ -701,8 +724,9 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
 
 - (BOOL)isEffectiveDockAutoHideEnabled {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    BOOL standbyCollapse = (self.layoutMode == CPSLayoutModeStandby && !self.unifiedHomeVisible && self.standbyDockCollapsed);
     return prefs.dockEnabled &&
-           (prefs.dockAutoHideEnabled || [self isYouTubeSingleIPadAutoHideDockActive] || [self isPresetAutoHideDockActive]);
+           (prefs.dockAutoHideEnabled || [self isYouTubeSingleIPadAutoHideDockActive] || [self isPresetAutoHideDockActive] || standbyCollapse);
 }
 
 - (void)reloadDockAndHUDFromPreferences {
@@ -711,6 +735,7 @@ static Class CPSEnsureCarPlayRootSceneWindowClass(void) {
     [self.dockView reloadPinnedAppsFromPreferences];
     [self.dockView refreshClockAndThermal];
     self.trafficHUDView.configuredSource = prefs.hudSource;
+    [self.standbyView reloadFromPreferences];
     if (![self isEffectiveDockAutoHideEnabled]) {
         [self.dockAutoHideTimer invalidate];
         self.dockAutoHideTimer = nil;
@@ -925,8 +950,17 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         BOOL isDual = (self.layoutMode == CPSLayoutModeDualSplit);
         BOOL isHybrid = (self.layoutMode == CPSLayoutModeHybridLeftNative);
         BOOL isBento = (self.layoutMode == CPSLayoutModeBento3);
+        BOOL isStandby = (self.layoutMode == CPSLayoutModeStandby);
+        BOOL standbyActiveNow = (isStandby && !self.unifiedHomeVisible);
         BOOL hasNativeHalf = (isHybrid || isBento);
         BOOL simNative = (hasNativeHalf && self.isDebugMainScreen);
+
+        if (!standbyActiveNow && self.standbyDockCollapsed) {
+            self.standbyDockCollapsed = NO;
+            if (![self isEffectiveDockAutoHideEnabled]) {
+                self.dockAutoHidden = NO;
+            }
+        }
 
         BOOL showDivider = ((isDual || hasNativeHalf) && !self.unifiedHomeVisible && !self.cinemaFullscreenActive);
         BOOL showNativeSwitch = (hasNativeHalf && !self.isDebugMainScreen && !self.unifiedHomeVisible && !self.cinemaFullscreenActive && !self.pickerVisible);
@@ -938,7 +972,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.bottomPane.showCinemaFullButton = NO;
         self.leftPane.dualSplitMode = (isDual || simNative || isBento);
         self.rightPane.dualSplitMode = (isDual || simNative || isBento);
-        self.bottomPane.dualSplitMode = isBento;
+        self.bottomPane.dualSplitMode = (isBento || isStandby);
         self.leftPane.singleScreenMode = (self.layoutMode == CPSLayoutModeSingle);
         self.rightPane.singleScreenMode = NO;
         self.bottomPane.singleScreenMode = NO;
@@ -950,14 +984,16 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.bottomPane.hybridNativeRole = NO;
         self.leftPane.bentoCardStyle = isBento;
         self.rightPane.bentoCardStyle = isBento;
-        self.bottomPane.bentoCardStyle = isBento;
+        self.bottomPane.bentoCardStyle = (isBento || isStandby);
 
-        // Default hide Bento/Widget overlays before mode-specific layout
+        // Default hide Bento/Widget/Standby overlays before mode-specific layout
         self.bentoNativeMaskView.hidden = YES;
         self.bentoBackdropView.hidden = YES;
         self.bottomPane.view.hidden = YES;
         self.widgetCardA.hidden = YES;
         self.widgetCardB.hidden = YES;
+        self.standbyView.hidden = !standbyActiveNow;
+        [self.standbyView setActiveVisible:standbyActiveNow];
 
         BOOL showFallbackPill = !showDock && !self.cinemaFullscreenActive;
         CGFloat splitX = usable.origin.x + round(usable.size.width * self.splitRatio);
@@ -970,6 +1006,34 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
             self.rightPane.view.hidden = YES;
             self.cinemaBar.hidden = YES;
             self.floatingPill.hidden = !showFallbackPill;
+        } else if (isStandby) {
+            // 3D Standby Screen (Tucson 2025 3D + Weather/AQI + Bottom-Right Entertainment Card)
+            self.cinemaFullscreenActive = NO;
+            self.cinemaBar.hidden = YES;
+            self.floatingPill.hidden = !showFallbackPill;
+            self.leftPane.view.hidden = YES;
+            self.rightPane.view.hidden = YES;
+
+            self.standbyView.frame = usable;
+            [self.standbyView setNeedsLayout];
+            [self.standbyView layoutIfNeeded];
+
+            if (!self.unifiedHomeVisible) {
+                CGRect botSlotF = self.standbyView.rightBottomSlotFrameInSuperview;
+                if (CPSIsWidgetSlotKind(self.slotBKind)) {
+                    self.bottomPane.view.hidden = YES;
+                    self.widgetCardB.hidden = NO;
+                    self.widgetCardB.widgetKind = self.slotBKind;
+                    self.widgetCardB.infoFieldMask = self.activeInfoFieldMask;
+                    self.widgetCardB.frame = botSlotF;
+                    [self.widgetCardB refreshContentNow];
+                } else {
+                    self.widgetCardB.hidden = YES;
+                    self.bottomPane.view.hidden = NO;
+                    [self.bottomPane setCinemaFullscreen:NO zoomMode:self.cinemaZoomMode];
+                    [self.bottomPane updateFrame:botSlotF];
+                }
+            }
         } else if (self.layoutMode == CPSLayoutModeSingle) {
             self.leftPane.view.hidden = NO;
             self.rightPane.view.hidden = YES;
@@ -1238,7 +1302,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         }
 
         // Top-center "Bố cục" pill button & 2-row floating glass menu:
-        // Row 1: [ Hybrid | Chia đôi | 1 Màn ]
+        // Row 1: [ Hybrid | Chia đôi | 1 Màn | Màn chờ ]
         // Row 2: [ ★ Mẫu 1 | ★ Mẫu 2 | ★ Mẫu 3 ]
         BOOL showLayoutBtn = (!self.cinemaFullscreenActive && !self.pickerVisible);
         self.layoutButton.hidden = !showLayoutBtn;
@@ -1259,7 +1323,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         CGFloat btnInset = 6.0;
         CGFloat btnGap = 5.0;
         CGFloat rowH = 34.0;
-        CGFloat menuW = MIN(MAX(236.0, usable.size.width - 12.0), (pCount > 0) ? 336.0 : 296.0);
+        CGFloat menuW = MIN(MAX(276.0, usable.size.width - 12.0), 374.0);
         CGFloat menuH = (pCount > 0) ? (btnInset + rowH + 9.0 + rowH + btnInset) : (btnInset + rowH + btnInset);
         CGFloat menuX = round(CGRectGetMidX(self.layoutButton.frame) - menuW * 0.5);
         menuX = MIN(MAX(menuX, usable.origin.x + 6.0), MAX(usable.origin.x + 6.0, CGRectGetMaxX(usable) - menuW - 6.0));
@@ -1267,10 +1331,11 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.layoutMenuView.frame = CGRectMake(menuX, menuY, menuW, menuH);
         self.layoutMenuBlur.frame = self.layoutMenuView.bounds;
 
-        CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap * 2.0) / 3.0);
-        self.layoutHybridBtn.frame = CGRectMake(btnInset, btnInset, optW, rowH);
-        self.layoutDualBtn.frame = CGRectMake(btnInset + optW + btnGap, btnInset, optW, rowH);
-        self.layoutSingleBtn.frame = CGRectMake(btnInset + (optW + btnGap) * 2.0, btnInset, optW, rowH);
+        CGFloat optW = floor((menuW - btnInset * 2.0 - btnGap * 3.0) / 4.0);
+        self.layoutHybridBtn.frame  = CGRectMake(btnInset, btnInset, optW, rowH);
+        self.layoutDualBtn.frame    = CGRectMake(btnInset + (optW + btnGap) * 1.0, btnInset, optW, rowH);
+        self.layoutSingleBtn.frame  = CGRectMake(btnInset + (optW + btnGap) * 2.0, btnInset, optW, rowH);
+        self.layoutStandbyBtn.frame = CGRectMake(btnInset + (optW + btnGap) * 3.0, btnInset, optW, rowH);
 
         self.layoutMenuRowDivider.hidden = (pCount == 0);
         if (pCount > 0) {
@@ -1296,7 +1361,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         }
         [self updateLayoutMenuSelectionStyles];
 
-        // Glass-Pill Traffic Alert HUD (always floats above Home & Split screens when enabled)
+        // Glass-Pill Traffic Alert HUD (always floats above Home, Standby & Split screens when enabled)
         BOOL showHUD = prefs.hudEnabled;
         self.trafficHUDView.hidden = !showHUD;
         if (showHUD) {
@@ -1340,9 +1405,10 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         pf.origin.y = MIN(MAX(pf.origin.y, usable.origin.y + 4.0), MAX(usable.origin.y + 4.0, CGRectGetMaxY(usable) - pf.size.height - 4.0));
         self.floatingPill.frame = pf;
 
-        // Z-ordering: Backdrop/Mask -> Panes & Widget Cards -> Divider & Swap & NativeSwitch -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
+        // Z-ordering: Backdrop/Mask/Standby -> Panes & Widget Cards -> Divider & Swap & NativeSwitch -> UnifiedHome -> Edge Strip -> CinemaBar -> Dock -> HUD Pill -> Layout Pill & Menu -> Picker/Keyboard -> Simulator Close Button
         if (!self.bentoNativeMaskView.hidden) [self.canvasView bringSubviewToFront:self.bentoNativeMaskView];
         if (!self.bentoBackdropView.hidden) [self.canvasView bringSubviewToFront:self.bentoBackdropView];
+        if (!self.standbyView.hidden) [self.canvasView bringSubviewToFront:self.standbyView];
         if (!self.leftPane.view.hidden) [self.canvasView bringSubviewToFront:self.leftPane.view];
         if (!self.rightPane.view.hidden) [self.canvasView bringSubviewToFront:self.rightPane.view];
         if (!self.bottomPane.view.hidden) [self.canvasView bringSubviewToFront:self.bottomPane.view];
@@ -1554,6 +1620,7 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     [self.trafficHUDView stopTimers];
     [self.widgetCardA stopTimers];
     [self.widgetCardB stopTimers];
+    [self.standbyView stopTimers];
     [self.leftPane teardown];
     [self.rightPane teardown];
     [self.bottomPane teardown];
@@ -1580,11 +1647,12 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
 - (void)updateLayoutMenuSelectionStyles {
     CPSPreferences *prefs = [CPSPreferences sharedInstance];
     BOOL presetActive = (self.activePresetIndex >= 0 && !self.unifiedHomeVisible && self.layoutMode != CPSLayoutModeOff);
-    BOOL isHybridActive = !presetActive && ((self.layoutMode == CPSLayoutModeHybridLeftNative) ||
+    BOOL isStandbyActive = !presetActive && !self.unifiedHomeVisible && (self.layoutMode == CPSLayoutModeStandby);
+    BOOL isHybridActive = !presetActive && !isStandbyActive && ((self.layoutMode == CPSLayoutModeHybridLeftNative) ||
                           (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeHybridLeftNative));
-    BOOL isDualActive   = !presetActive && ((self.layoutMode == CPSLayoutModeDualSplit) ||
+    BOOL isDualActive   = !presetActive && !isStandbyActive && ((self.layoutMode == CPSLayoutModeDualSplit) ||
                           (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeDualSplit));
-    BOOL isSingleActive = !presetActive && ((self.layoutMode == CPSLayoutModeSingle) ||
+    BOOL isSingleActive = !presetActive && !isStandbyActive && ((self.layoutMode == CPSLayoutModeSingle) ||
                           (self.layoutMode == CPSLayoutModeOff && prefs.defaultLayoutMode == CPSLayoutModeSingle));
 
     if (isHybridActive) {
@@ -1615,6 +1683,16 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         self.layoutSingleBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
         [self.layoutSingleBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
         self.layoutSingleBtn.tintColor = [UIColor colorWithRed:0.42 green:0.74 blue:1.0 alpha:0.95];
+    }
+
+    if (isStandbyActive) {
+        self.layoutStandbyBtn.backgroundColor = [UIColor colorWithRed:0.08 green:0.66 blue:0.90 alpha:0.96];
+        [self.layoutStandbyBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        self.layoutStandbyBtn.tintColor = [UIColor whiteColor];
+    } else {
+        self.layoutStandbyBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        [self.layoutStandbyBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:0.92] forState:UIControlStateNormal];
+        self.layoutStandbyBtn.tintColor = [UIColor colorWithRed:0.36 green:0.86 blue:1.0 alpha:0.95];
     }
 
     for (NSInteger i = 0; i < (NSInteger)self.presetMenuButtons.count; i++) {
@@ -1723,6 +1801,13 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
     [self dismissLayoutMenu];
     if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
         [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeSingle];
+    }
+}
+
+- (void)handleSelectStandbyLayout {
+    [self dismissLayoutMenu];
+    if ([self.delegate respondsToSelector:@selector(splitRootWindow:didSelectLayoutModeFromMenu:)]) {
+        [self.delegate splitRootWindow:self didSelectLayoutModeFromMenu:CPSLayoutModeStandby];
     }
 }
 
@@ -1913,7 +1998,9 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
 
 - (void)bentoWidgetCardDidTapSwitchSlot:(CPSBentoWidgetCardView *)cardView {
     CPSPickerTarget target = CPSPickerTargetBentoTop;
-    if (self.layoutMode == CPSLayoutModeBento3) {
+    if (self.layoutMode == CPSLayoutModeStandby) {
+        target = CPSPickerTargetStandbyBottom;
+    } else if (self.layoutMode == CPSLayoutModeBento3) {
         target = (cardView.slotTag == 2) ? CPSPickerTargetBentoBottom : CPSPickerTargetBentoTop;
     } else if (self.layoutMode == CPSLayoutModeHybridLeftNative) {
         target = CPSPickerTargetHybridRight;
@@ -1921,6 +2008,40 @@ static BOOL CPSIsWidgetSlotKind(CPSPresetSlotKind kind) {
         target = (cardView.slotTag == 2) ? CPSPickerTargetRight : CPSPickerTargetLeft;
     }
     [self presentAppPickerForTarget:target];
+}
+
+#pragma mark - CPSStandbyViewDelegate
+
+- (void)standbyViewDidInteract:(__unused CPSStandbyView *)standbyView {
+    [self handleAnyScreenTouch];
+}
+
+- (void)standbyViewDidRequestToggleDock:(__unused CPSStandbyView *)standbyView {
+    CPSPreferences *prefs = [CPSPreferences sharedInstance];
+    if (!prefs.dockEnabled) return;
+    if (self.dockAutoHidden) {
+        self.standbyDockCollapsed = NO;
+        [self setDockAutoHidden:NO animated:YES];
+    } else {
+        self.standbyDockCollapsed = YES;
+        [self setDockAutoHidden:YES animated:YES];
+    }
+}
+
+- (void)standbyView:(__unused CPSStandbyView *)standbyView didChangeThemeIndex:(NSInteger)themeIndex {
+    [[CPSPreferences sharedInstance] updateValue:@(themeIndex) forKey:@"standbyThemeIndex"];
+}
+
+- (void)standbyView:(__unused CPSStandbyView *)standbyView didToggleLights:(BOOL)lightsEnabled {
+    [[CPSPreferences sharedInstance] updateValue:@(lightsEnabled) forKey:@"standbyLightsEnabled"];
+}
+
+- (void)standbyView:(__unused CPSStandbyView *)standbyView didToggleMotion3D:(BOOL)motion3DEnabled {
+    [[CPSPreferences sharedInstance] updateValue:@(motion3DEnabled) forKey:@"standbyMotion3DEnabled"];
+}
+
+- (void)standbyView:(__unused CPSStandbyView *)standbyView didToggleCustomPhoto:(BOOL)useCustomPhoto {
+    [[CPSPreferences sharedInstance] updateValue:@(useCustomPhoto) forKey:@"standbyUseCustomCarPhoto"];
 }
 
 #pragma mark - CPSAppPickerViewDelegate

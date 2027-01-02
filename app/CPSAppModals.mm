@@ -5,6 +5,7 @@
 #import "CPSLunarCalendar.h"
 #import "CPSLogger.h"
 #import "CPSRuntimeInspector.h"
+#import <QuartzCore/QuartzCore.h>
 
 static void CPSPostInternalPrefsChanged(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:kCPSAppPrefsDidUpdateNotification object:nil];
@@ -2715,3 +2716,396 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 }
 
 @end
+
+#pragma mark - 3D Standby Screen Settings Modal (Tucson 2025 White + Custom Photo + Entertainment Slot)
+
+@interface CPSStandbySettingsModalController ()
+@property (nonatomic, strong) UIView *previewHeaderView;
+@property (nonatomic, strong) CAGradientLayer *previewGradLayer;
+@property (nonatomic, strong) UILabel *previewGreetingLabel;
+@property (nonatomic, strong) UIImageView *previewCarImageView;
+@property (nonatomic, strong) UILabel *previewBadgeLabel;
+@end
+
+@implementation CPSStandbySettingsModalController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Màn hình chờ 3D";
+    CPSStyleOLEDTable(self);
+
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Xong"
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(handleDone)];
+    self.navigationItem.rightBarButtonItem.tintColor = CPSOLEDEmerald();
+
+    [self buildPreviewHeader];
+    [self refreshPreview];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [[CPSPreferences sharedInstance] reload];
+    [self refreshPreview];
+    [self.tableView reloadData];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.previewHeaderView && self.previewGradLayer) {
+        UIView *card = self.previewHeaderView.subviews.firstObject;
+        if (card) {
+            self.previewGradLayer.frame = card.bounds;
+        }
+    }
+}
+
+- (void)handleDone {
+    CPSPostInternalPrefsChanged();
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)buildPreviewHeader {
+    CGFloat w = self.view.bounds.size.width > 120.0 ? self.view.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    _previewHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 178.0)];
+    _previewHeaderView.backgroundColor = [UIColor clearColor];
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16.0, 10.0, w - 32.0, 158.0)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    card.layer.cornerRadius = 18.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithRed:0.32 green:0.64 blue:1.0 alpha:0.38].CGColor;
+    card.clipsToBounds = YES;
+    [_previewHeaderView addSubview:card];
+
+    _previewGradLayer = [CAGradientLayer layer];
+    _previewGradLayer.frame = card.bounds;
+    _previewGradLayer.startPoint = CGPointMake(0.0, 0.0);
+    _previewGradLayer.endPoint = CGPointMake(1.0, 1.0);
+    [card.layer addSublayer:_previewGradLayer];
+
+    _previewGreetingLabel = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 10.0, card.bounds.size.width - 28.0, 20.0)];
+    _previewGreetingLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _previewGreetingLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
+    _previewGreetingLabel.textColor = [UIColor colorWithWhite:0.95 alpha:0.95];
+    [card addSubview:_previewGreetingLabel];
+
+    _previewCarImageView = [[UIImageView alloc] initWithFrame:CGRectMake(18.0, 30.0, card.bounds.size.width - 36.0, 102.0)];
+    _previewCarImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _previewCarImageView.contentMode = UIViewContentModeScaleAspectFit;
+    _previewCarImageView.layer.shadowColor = [UIColor blackColor].CGColor;
+    _previewCarImageView.layer.shadowOpacity = 0.65;
+    _previewCarImageView.layer.shadowRadius = 10.0;
+    _previewCarImageView.layer.shadowOffset = CGSizeMake(0, 5.0);
+    [card addSubview:_previewCarImageView];
+
+    _previewBadgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 134.0, card.bounds.size.width - 28.0, 18.0)];
+    _previewBadgeLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _previewBadgeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _previewBadgeLabel.textColor = [UIColor colorWithRed:0.56 green:0.86 blue:1.0 alpha:0.92];
+    _previewBadgeLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:_previewBadgeLabel];
+
+    self.tableView.tableHeaderView = _previewHeaderView;
+}
+
+- (void)refreshPreview {
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+    NSArray *colors = nil;
+    NSString *themeName = @"Sapphire";
+    switch (p.standbyThemeIndex) {
+        case 1:
+            themeName = @"Aurora";
+            colors = @[(id)[UIColor colorWithRed:0.03 green:0.20 blue:0.26 alpha:1.0].CGColor,
+                       (id)[UIColor colorWithRed:0.06 green:0.08 blue:0.20 alpha:1.0].CGColor];
+            break;
+        case 2:
+            themeName = @"OLED";
+            colors = @[(id)[UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:1.0].CGColor,
+                       (id)[UIColor colorWithRed:0.01 green:0.01 blue:0.02 alpha:1.0].CGColor];
+            break;
+        case 3:
+            themeName = @"Hoàng hôn";
+            colors = @[(id)[UIColor colorWithRed:0.20 green:0.09 blue:0.15 alpha:1.0].CGColor,
+                       (id)[UIColor colorWithRed:0.06 green:0.05 blue:0.11 alpha:1.0].CGColor];
+            break;
+        default:
+            themeName = @"Sapphire";
+            colors = @[(id)[UIColor colorWithRed:0.06 green:0.18 blue:0.34 alpha:1.0].CGColor,
+                       (id)[UIColor colorWithRed:0.14 green:0.08 blue:0.26 alpha:1.0].CGColor];
+            break;
+    }
+    self.previewGradLayer.colors = colors;
+    self.previewGreetingLabel.text = [NSString stringWithFormat:@"● Chào buổi sáng, %@",
+                                      p.standbyGreetingName.length ? p.standbyGreetingName : @"Tucson 2025"];
+
+    UIImage *img = nil;
+    BOOL usingCustom = NO;
+    if (p.standbyUseCustomCarPhoto && [[NSFileManager defaultManager] fileExistsAtPath:kCPSStandbyCustomCarPath]) {
+        img = [UIImage imageWithContentsOfFile:kCPSStandbyCustomCarPath];
+        usingCustom = (img != nil);
+    }
+    if (!img && [[NSFileManager defaultManager] fileExistsAtPath:kCPSStandbyCarAssetPath]) {
+        img = [UIImage imageWithContentsOfFile:kCPSStandbyCarAssetPath];
+    }
+    if (img) {
+        self.previewCarImageView.image = img;
+        self.previewCarImageView.layer.cornerRadius = usingCustom ? 10.0 : 0.0;
+        self.previewCarImageView.clipsToBounds = usingCustom;
+    } else {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:52.0 weight:UIImageSymbolWeightLight];
+        self.previewCarImageView.image = [UIImage systemImageNamed:@"car.side.fill" withConfiguration:cfg];
+        self.previewCarImageView.tintColor = [UIColor whiteColor];
+    }
+
+    self.previewBadgeLabel.text = [NSString stringWithFormat:@"%@  ·  Nền: %@  ·  Đèn LED: %@  ·  3D: %@",
+                                   usingCustom ? @"Ảnh xe tùy chỉnh" : @"Tucson 2025 Trắng 3D",
+                                   themeName,
+                                   p.standbyLightsEnabled ? @"Bật" : @"Tắt",
+                                   p.standbyMotion3DEnabled ? @"Bật" : @"Tắt"];
+}
+
+- (NSString *)bottomSlotDescriptionForPrefs:(CPSPreferences *)p {
+    if (p.standbyBottomKind == CPSPresetSlotUIPhoneApp) {
+        NSString *bid = p.standbyBottomBundleID.length ? p.standbyBottomBundleID : @"com.google.ios.youtube";
+        return [NSString stringWithFormat:@"App: %@", CPSFriendlyNameForBundleID(bid)];
+    }
+    if (p.standbyBottomKind == CPSPresetSlotInfoWidget) {
+        return @"Thẻ Thông Tin";
+    }
+    return @"Thẻ Phát Nhạc (Now Playing)";
+}
+
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tv {
+    return 3;
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"GIAO DIỆN & HIỆU ỨNG 3D";
+    if (section == 1) return @"Ô GIẢI TRÍ GÓC DƯỚI BÊN PHẢI";
+    return @"MÔ HÌNH XE 3D";
+}
+
+- (NSString *)tableView:(__unused UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 1) {
+        return @"Bạn có thể gắn Thẻ Phát Nhạc hoặc bất kỳ ứng dụng UI Phone nào (YouTube, TikTok, Zing MP3...) vào góc dưới bên phải và đổi nhanh trực tiếp trên màn hình xe.";
+    }
+    if (section == 2) {
+        return @"Mặc định sử dụng ảnh 3D Hyundai Tucson 2025 trắng bản Đặc biệt nền trong suốt chuẩn 8:3. Nên chọn ảnh xe đã tách nền PNG để hiển thị đẹp nhất.";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(__unused UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 4;
+    if (section == 1) return 1;
+    return 2;
+}
+
+- (CGFloat)tableView:(__unused UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0 && indexPath.row == 1) return 68.0;
+    return 50.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.textLabel.text = @"Lời chào trên xe";
+            cell.textLabel.textColor = CPSOLEDTextPrimary();
+            cell.detailTextLabel.text = p.standbyGreetingName.length ? p.standbyGreetingName : @"Tucson 2025";
+            cell.detailTextLabel.textColor = CPSOLEDEmerald();
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+        if (indexPath.row == 1) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.backgroundColor = CPSOLEDCardBg();
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+            UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 6.0, tv.bounds.size.width - 64.0, 18.0)];
+            lbl.text = @"Chủ đề màu nền";
+            lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            lbl.textColor = CPSOLEDTextMuted();
+            [cell.contentView addSubview:lbl];
+
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Sapphire", @"Aurora", @"OLED", @"Hoàng hôn"]];
+            seg.frame = CGRectMake(16.0, 28.0, MAX(200.0, tv.bounds.size.width - 64.0), 30.0);
+            seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            seg.selectedSegmentIndex = MIN(MAX(p.standbyThemeIndex, 0), 3);
+            seg.selectedSegmentTintColor = CPSOLEDSkyBlue();
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: CPSOLEDTextMuted()} forState:UIControlStateNormal];
+            [seg addTarget:self action:@selector(handleThemeSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+            [cell.contentView addSubview:seg];
+            return cell;
+        }
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.textColor = CPSOLEDTextPrimary();
+        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+        sw.onTintColor = CPSOLEDEmerald();
+        if (indexPath.row == 2) {
+            cell.textLabel.text = @"Bật đèn LED DRL & ánh sáng gầm xe";
+            sw.on = p.standbyLightsEnabled;
+            sw.tag = 1;
+        } else {
+            cell.textLabel.text = @"Hiệu ứng 3D nổi & nghiêng mượt";
+            sw.on = p.standbyMotion3DEnabled;
+            sw.tag = 2;
+        }
+        [sw addTarget:self action:@selector(handleStandbySwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        cell.backgroundColor = CPSOLEDCardBg();
+        cell.textLabel.text = @"Ô góc dưới phải";
+        cell.textLabel.textColor = CPSOLEDTextPrimary();
+        cell.detailTextLabel.text = [self bottomSlotDescriptionForPrefs:p];
+        cell.detailTextLabel.textColor = CPSOLEDSkyBlue();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor = CPSOLEDCardBg();
+    if (indexPath.row == 0) {
+        cell.textLabel.text = @"Chọn ảnh xe từ Thư viện ảnh";
+        cell.textLabel.textColor = CPSOLEDSkyBlue();
+        cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        cell.imageView.image = [UIImage systemImageNamed:@"photo.on.rectangle.angled"];
+        cell.imageView.tintColor = CPSOLEDSkyBlue();
+    } else {
+        cell.textLabel.text = @"Dùng lại Tucson 2025 Trắng 3D mặc định";
+        cell.textLabel.textColor = CPSOLEDEmerald();
+        cell.textLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        cell.imageView.image = [UIImage systemImageNamed:@"car.fill"];
+        cell.imageView.tintColor = CPSOLEDEmerald();
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tv deselectRowAtIndexPath:indexPath animated:YES];
+    CPSPreferences *p = [CPSPreferences sharedInstance];
+
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Tên xe / Lời chào"
+                                                                    message:@"Hiển thị ở góc trên bên trái Màn hình chờ 3D (VD: Tucson 2025)."
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        ac.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        __weak typeof(self) weakSelf = self;
+        [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.text = p.standbyGreetingName;
+            tf.placeholder = @"Tucson 2025";
+            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        }];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            NSString *txt = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (txt.length > 0) {
+                [[CPSPreferences sharedInstance] updateValue:txt forKey:@"standbyGreetingName"];
+                [weakSelf refreshPreview];
+                [weakSelf.tableView reloadData];
+            }
+        }]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 1 && indexPath.row == 0) {
+        __weak typeof(self) weakSelf = self;
+        CPSPresetSlotPickerController *picker = [[CPSPresetSlotPickerController alloc]
+            initWithTitle:@"Ô góc dưới phải (Màn chờ)"
+               nativeOnly:NO
+              currentKind:p.standbyBottomKind
+          currentBundleID:p.standbyBottomBundleID
+       disallowedBundleID:@""
+                 onSelect:^(CPSPresetSlotKind kind, NSString *bundleID) {
+            CPSPreferences *prefs = [CPSPreferences sharedInstance];
+            prefs.standbyBottomKind = kind;
+            if (kind == CPSPresetSlotUIPhoneApp && bundleID.length > 0) {
+                prefs.standbyBottomBundleID = bundleID;
+            }
+            [prefs save];
+            [weakSelf.tableView reloadData];
+        }];
+        [self.navigationController pushViewController:picker animated:YES];
+        return;
+    }
+
+    if (indexPath.section == 2 && indexPath.row == 0) {
+        if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) return;
+        UIImagePickerController *imgPicker = [[UIImagePickerController alloc] init];
+        imgPicker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+        imgPicker.delegate = self;
+        imgPicker.modalPresentationStyle = UIModalPresentationPageSheet;
+        [self presentViewController:imgPicker animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 2 && indexPath.row == 1) {
+        [[CPSPreferences sharedInstance] updateValue:@(NO) forKey:@"standbyUseCustomCarPhoto"];
+        [self refreshPreview];
+        [self.tableView reloadData];
+    }
+}
+
+- (void)handleThemeSegmentChanged:(UISegmentedControl *)seg {
+    [[CPSPreferences sharedInstance] updateValue:@(seg.selectedSegmentIndex) forKey:@"standbyThemeIndex"];
+    [self refreshPreview];
+}
+
+- (void)handleStandbySwitchChanged:(UISwitch *)sw {
+    if (sw.tag == 1) {
+        [[CPSPreferences sharedInstance] updateValue:@(sw.isOn) forKey:@"standbyLightsEnabled"];
+    } else if (sw.tag == 2) {
+        [[CPSPreferences sharedInstance] updateValue:@(sw.isOn) forKey:@"standbyMotion3DEnabled"];
+    }
+    [self refreshPreview];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    UIImage *picked = info[UIImagePickerControllerOriginalImage];
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (!picked) return;
+
+    // Downsample safely to max 680px width so 4GB iPhone 11 RAM stays ultra-light
+    CGFloat maxDim = 680.0;
+    CGSize orig = picked.size;
+    CGFloat scale = MIN(1.0, maxDim / MAX(orig.width, orig.height));
+    CGSize dstSize = CGSizeMake(round(orig.width * scale), round(orig.height * scale));
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = 1.0;
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:dstSize format:fmt];
+    UIImage *resized = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [picked drawInRect:CGRectMake(0, 0, dstSize.width, dstSize.height)];
+    }];
+    NSData *png = UIImagePNGRepresentation(resized);
+    if (png.length > 0) {
+        [png writeToFile:kCPSStandbyCustomCarPath atomically:YES];
+        [[CPSPreferences sharedInstance] updateValue:@(YES) forKey:@"standbyUseCustomCarPhoto"];
+        [self refreshPreview];
+        [self.tableView reloadData];
+    }
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
